@@ -1,0 +1,116 @@
+{
+  "jurisdictions": {
+    "British Virgin Islands": {
+      "code": "VG",
+      "flag": "🇻🇬",
+      "category": "High Risk / Secrecy Haven",
+      "score_delta": 20,
+      "reason": "Offshore secrecy corridor / concealed beneficial ownership regime",
+      "statutory_mandate": "Cross-border secrecy corridor detected: Statutory EDD required under MLR 2017 Reg 33."
+    },
+    "BVI": {
+      "code": "VG",
+      "flag": "🇻🇬",
+      "category": "High Risk / Secrecy Haven",
+      "score_delta": 20,
+      "reason": "Offshore secrecy corridor / concealed beneficial ownership regime",
+      "statutory_mandate": "Cross-border secrecy corridor detected: Statutory EDD required under MLR 2017 Reg 33."
+    },
+    "Cayman Islands": {
+      "code": "KY",
+      "flag": "🇰🇾",
+      "category": "High Risk / Secrecy Haven",
+      "score_delta": 20,
+      "reason": "Offshore zero-tax financial center / exempted partnership opacity",
+      "statutory_mandate": "Cross-border secrecy corridor detected: Statutory EDD required under MLR 2017 Reg 33."
+    },
+    "Panama": {
+      "code": "PA",
+      "flag": "🇵🇦",
+      "category": "High Risk / Secrecy Haven",
+      "score_delta": 20,
+      "reason": "Private foundation secrecy regime / bearer share structuring historical haven",
+      "statutory_mandate": "Cross-border secrecy corridor detected: Statutory EDD required under MLR 2017 Reg 33."
+    },
+    "Cyprus": {
+      "code": "CY",
+      "flag": "🇨🇾",
+      "category": "High Risk / Secrecy Haven",
+      "score_delta": 20,
+      "reason": "High-velocity pass-through layering corridor / golden passport exposure",
+      "statutory_mandate": "Cross-border secrecy corridor detected: Statutory EDD required under MLR 2017 Reg 33."
+    },
+    "Seychelles": {
+      "code": "SC",
+      "flag": "🇸🇨",
+      "category": "High Risk / Secrecy Haven",
+      "score_delta": 20,
+      "reason": "International Business Company (IBC) secrecy haven",
+      "statutory_mandate": "Cross-border secrecy corridor detected: Statutory EDD required under MLR 2017 Reg 33."
+    },
+    "Marshall Islands": {
+      "code": "MH",
+      "flag": "🇲🇭",
+      "category": "High Risk / Secrecy Haven",
+      "score_delta": 20,
+      "reason": "Maritime registry shell company regime / zero corporate transparency",
+      "statutory_mandate": "Cross-border secrecy corridor detected: Statutory EDD required under MLR 2017 Reg 33."
+    },
+    "Delaware": {
+      "code": "US-DE",
+      "flag": "🇺🇸",
+      "category": "High Risk / Secrecy Haven",
+      "score_delta": 20,
+      "reason": "Delaware LLC anonymous entity formation regime",
+      "statutory_mandate": "Cross-border secrecy corridor detected: Statutory EDD required under MLR 2017 Reg 33."
+    },
+    "Delaware LLC": {
+      "code": "US-DE",
+      "flag": "🇺🇸",
+      "category": "High Risk / Secrecy Haven",
+      "score_delta": 20,
+      "reason": "Delaware LLC anonymous entity formation regime",
+      "statutory_mandate": "Cross-border secrecy corridor detected: Statutory EDD required under MLR 2017 Reg 33."
+    },
+    "United States": {
+      "code": "US",
+      "flag": "🇺🇸",
+      "category": "Regulated Financial Market",
+      "score_delta": 0,
+      "reason": "Equivalency regulated jurisdiction",
+      "statutory_mandate": "Standard institutional CDD"
+    },
+    "United Kingdom": {
+      "code": "GB",
+      "flag": "🇬🇧",
+      "category": "Regulated Financial Market",
+      "score_delta": 0,
+      "reason": "UK Domestic MLR 2017 Regulated Jurisdiction",
+      "statutory_mandate": "Standard CDD"
+    },
+    "Switzerland": {
+      "code": "CH",
+      "flag": "🇨🇭",
+      "category": "Private Wealth Hub",
+      "score_delta": 5,
+      "reason": "Private banking / fiduciary holding center",
+      "statutory_mandate": "Source of wealth corroboration recommended"
+    },
+    "Qatar": {
+      "code": "QA",
+      "flag": "🇶🇦",
+      "category": "Sovereign State Entity",
+      "score_delta": 10,
+      "reason": "State-owned enterprise / Foreign PEP oversight",
+      "statutory_mandate": "Senior management authorization for sovereign relationships"
+    },
+    "Norway": {
+      "code": "NO",
+      "flag": "🇳🇴",
+      "category": "Regulated EEA Market",
+      "score_delta": 0,
+      "reason": "Sovereign EEA Central Bank / Ministry of Finance",
+      "statutory_mandate": "Simplified Due Diligence (SDD) eligible"
+    }
+  }
+}

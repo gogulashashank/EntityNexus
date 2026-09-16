@@ -1,0 +1,294 @@
+[
+  {
+    "company_id": "APX-001",
+    "company_name": "Apex Holdings Ltd",
+    "registration_number": "12849012",
+    "incorporation_date": "2018-04-12",
+    "jurisdiction": "United Kingdom",
+    "business_sector": "Commercial Property & Logistics",
+    "registered_address": "100 Bishopsgate, London, EC2N 4AG",
+    "entities": [
+      {
+        "id": "APX-001",
+        "name": "Apex Holdings Ltd",
+        "type": "target_company",
+        "jurisdiction": "United Kingdom",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": false
+      },
+      {
+        "id": "DIR-01",
+        "name": "Sarah Jenkins",
+        "type": "individual",
+        "role": "Director & Founder",
+        "jurisdiction": "United Kingdom",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": true
+      },
+      {
+        "id": "DIR-02",
+        "name": "David Thorne",
+        "type": "individual",
+        "role": "Chief Financial Officer",
+        "jurisdiction": "United Kingdom",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": true
+      },
+      {
+        "id": "SHR-01",
+        "name": "Jenkins Trust Nominees Ltd",
+        "type": "corporate_entity",
+        "role": "Holding Company",
+        "jurisdiction": "United Kingdom",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": false
+      },
+      {
+        "id": "IND-01",
+        "name": "Edward Jenkins",
+        "type": "individual",
+        "role": "Beneficial Investor",
+        "jurisdiction": "United Kingdom",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": true
+      }
+    ],
+    "relationships": [
+      {
+        "source": "DIR-01",
+        "target": "APX-001",
+        "ownership_pct": 0.45,
+        "nature_of_control": "Direct shareholding (45%) & Voting rights"
+      },
+      {
+        "source": "SHR-01",
+        "target": "APX-001",
+        "ownership_pct": 0.40,
+        "nature_of_control": "Corporate shareholding (40%)"
+      },
+      {
+        "source": "DIR-02",
+        "target": "APX-001",
+        "ownership_pct": 0.15,
+        "nature_of_control": "Executive shares (15%)"
+      },
+      {
+        "source": "IND-01",
+        "target": "SHR-01",
+        "ownership_pct": 1.00,
+        "nature_of_control": "Sole shareholder of Jenkins Trust Nominees Ltd (100%)"
+      }
+    ]
+  },
+  {
+    "company_id": "VMG-909",
+    "company_name": "Vanguard Maritime Group Ltd",
+    "registration_number": "08914522",
+    "incorporation_date": "2021-11-03",
+    "jurisdiction": "United Kingdom",
+    "business_sector": "Offshore Fleet Operations & Petroleum Logistics",
+    "registered_address": "Suite 4B, Canary Wharf High Street, London, E14 5AA",
+    "entities": [
+      {
+        "id": "VMG-909",
+        "name": "Vanguard Maritime Group Ltd",
+        "type": "target_company",
+        "jurisdiction": "United Kingdom",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": false
+      },
+      {
+        "id": "CYP-HLD",
+        "name": "Aegis Maritime (Cyprus) Limited",
+        "type": "corporate_entity",
+        "role": "Intermediate Holding Vehicle",
+        "jurisdiction": "Cyprus",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": false
+      },
+      {
+        "id": "BVI-SHL",
+        "name": "Oceanic Meridian Capital BVI Ltd",
+        "type": "corporate_entity",
+        "role": "Offshore Layering Vehicle",
+        "jurisdiction": "British Virgin Islands",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": false
+      },
+      {
+        "id": "PAN-FND",
+        "name": "Orion Global Foundation Inc",
+        "type": "corporate_entity",
+        "role": "Private Interest Foundation",
+        "jurisdiction": "Panama",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": false
+      },
+      {
+        "id": "PEP-01",
+        "name": "Viktor Kazakov",
+        "type": "individual",
+        "role": "Beneficial Controller & Ex-Deputy Transport Minister",
+        "jurisdiction": "Cyprus",
+        "pep_status": true,
+        "pep_details": "PEP Category 1: Former Deputy Minister of Transport & Infrastructure (2018-2022). Heightened corruption and asset-diversion risk.",
+        "sanction_status": false,
+        "sanction_advisory": "Subject to active OFSI & EU Financial Intelligence Unit regulatory watch notices.",
+        "is_individual": true
+      },
+      {
+        "id": "NOM-DIR",
+        "name": "Alexander Sterling",
+        "type": "individual",
+        "role": "Nominee Director (45 Active Directorships)",
+        "jurisdiction": "United Kingdom",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": true
+      },
+      {
+        "id": "MLT-HLD",
+        "name": "Calypso Navigational Trust",
+        "type": "corporate_entity",
+        "role": "Minority Holding Entity",
+        "jurisdiction": "Malta",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": false
+      },
+      {
+        "id": "IND-MIN",
+        "name": "Elena Rostova",
+        "type": "individual",
+        "role": "Disclosed Family Associate",
+        "jurisdiction": "Switzerland",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": true
+      }
+    ],
+    "relationships": [
+      {
+        "source": "CYP-HLD",
+        "target": "VMG-909",
+        "ownership_pct": 0.70,
+        "nature_of_control": "Majority 70% Voting Control"
+      },
+      {
+        "source": "MLT-HLD",
+        "target": "VMG-909",
+        "ownership_pct": 0.30,
+        "nature_of_control": "Minority 30% Control"
+      },
+      {
+        "source": "BVI-SHL",
+        "target": "CYP-HLD",
+        "ownership_pct": 0.85,
+        "nature_of_control": "85% holding in Cypriot vehicle"
+      },
+      {
+        "source": "PAN-FND",
+        "target": "BVI-SHL",
+        "ownership_pct": 1.00,
+        "nature_of_control": "100% offshore trust control"
+      },
+      {
+        "source": "PEP-01",
+        "target": "PAN-FND",
+        "ownership_pct": 0.80,
+        "nature_of_control": "Sole Economic Beneficiary (80%) of Foundation"
+      },
+      {
+        "source": "IND-MIN",
+        "target": "MLT-HLD",
+        "ownership_pct": 1.00,
+        "nature_of_control": "100% ownership of Malta vehicle"
+      },
+      {
+        "source": "CYP-HLD",
+        "target": "BVI-SHL",
+        "ownership_pct": 0.15,
+        "nature_of_control": "Cross-shareholding 15% reciprocal loop"
+      }
+    ]
+  },
+  {
+    "company_id": "SLR-772",
+    "company_name": "Solaris Clean Power Solutions Ltd",
+    "registration_number": "14299831",
+    "incorporation_date": "2022-06-18",
+    "jurisdiction": "United Kingdom",
+    "business_sector": "Renewable Infrastructure & Photovoltaics",
+    "registered_address": "88 Oxford Street, Manchester, M1 5AN",
+    "entities": [
+      {
+        "id": "SLR-772",
+        "name": "Solaris Clean Power Solutions Ltd",
+        "type": "target_company",
+        "jurisdiction": "United Kingdom",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": false
+      },
+      {
+        "id": "SOL-INV",
+        "name": "GreenHorizon Venture Partners LLP",
+        "type": "corporate_entity",
+        "role": "FCA-Regulated CleanTech VC Fund",
+        "jurisdiction": "United Kingdom",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": false
+      },
+      {
+        "id": "SOL-FOUNDER",
+        "name": "Dr. Marcus Vance",
+        "type": "individual",
+        "role": "Chief Scientific Officer & Co-Founder",
+        "jurisdiction": "United Kingdom",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": true
+      },
+      {
+        "id": "SOL-COO",
+        "name": "Amina Al-Mansoor",
+        "type": "individual",
+        "role": "Chief Operating Officer",
+        "jurisdiction": "United Arab Emirates",
+        "pep_status": false,
+        "sanction_status": false,
+        "is_individual": true
+      }
+    ],
+    "relationships": [
+      {
+        "source": "SOL-FOUNDER",
+        "target": "SLR-772",
+        "ownership_pct": 0.52,
+        "nature_of_control": "Controlling Shareholder (52%)"
+      },
+      {
+        "source": "SOL-INV",
+        "target": "SLR-772",
+        "ownership_pct": 0.35,
+        "nature_of_control": "Institutional Equity (35%)"
+      },
+      {
+        "source": "SOL-COO",
+        "target": "SLR-772",
+        "ownership_pct": 0.13,
+        "nature_of_control": "Executive Options & Shares (13%)"
+      }
+    ]
+  }
+]

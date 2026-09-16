@@ -1,0 +1,28 @@
+version: '3.8'
+
+services:
+  entitynexus:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: entitynexus-compliance-core
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - COMPANIES_HOUSE_API_KEY=${COMPANIES_HOUSE_API_KEY:-}
+      - OPENSANCTIONS_API_KEY=${OPENSANCTIONS_API_KEY:-}
+    volumes:
+      # Persistent Cryptographic Audit Vault & Monitoring Registry
+      - entitynexus_vault:/app/data/vault
+      - ./data/monitored_clients.json:/app/data/monitored_clients.json
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/entities"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  entitynexus_vault:
+    driver: local

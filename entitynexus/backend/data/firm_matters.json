@@ -1,0 +1,77 @@
+[
+  {
+    "matter_id": "MAT-2025-0842",
+    "matter_name": "Silvergate Maritime Recovery v. Kazakov & Oceanic Meridian",
+    "practice_area": "Corporate Litigation & Cross-Border Insolvency",
+    "lead_partner": "Eleanor Vance KC",
+    "client_name": "Silvergate Shipping Finance Limited",
+    "client_company_number": "04918231",
+    "status": "ACTIVE",
+    "opened_date": "2024-11-12",
+    "claim_value_gbp": 85000000.0,
+    "description": "High Court commercial recovery proceedings enforcing defaulted vessel mortgages and pursuing dissipation of offshore maritime collateral.",
+    "adverse_parties": [
+      {
+        "name": "Viktor Kazakov",
+        "entity_type": "Individual",
+        "role": "Opposing Defendant / Beneficial Controller",
+        "jurisdiction": "Cyprus"
+      },
+      {
+        "name": "Oceanic Meridian Capital BVI Ltd",
+        "entity_type": "Corporate",
+        "role": "Adverse Co-Defendant / Layering Vehicle",
+        "jurisdiction": "British Virgin Islands"
+      },
+      {
+        "name": "Orion Global Foundation Inc",
+        "entity_type": "Corporate",
+        "role": "Adverse Foundation / Asset Holding Vehicle",
+        "jurisdiction": "Panama"
+      }
+    ],
+    "sra_notes": "SRA Rule 6.2 applies. Direct litigation conflict. Firm is actively acting against Viktor Kazakov in the Business and Property Courts of England and Wales."
+  },
+  {
+    "matter_id": "MAT-2024-1109",
+    "matter_name": "Project Aeolus - Syndicated Credit Facility",
+    "practice_area": "Banking & Debt Finance",
+    "lead_partner": "Alistair Sterling",
+    "client_name": "Barclays Bank UK PLC",
+    "client_company_number": "00002065",
+    "status": "ACTIVE",
+    "opened_date": "2024-06-01",
+    "claim_value_gbp": 320000000.0,
+    "description": "Structuring of £320m senior secured sustainability-linked revolving facility for European logistics terminals.",
+    "adverse_parties": [
+      {
+        "name": "Continental Freight Logistics NV",
+        "entity_type": "Corporate",
+        "role": "Borrower Guarantor",
+        "jurisdiction": "Netherlands"
+      }
+    ],
+    "sra_notes": "Existing banking institutional client. Information barriers (SRA Rule 6.3) mandated for any adverse representations."
+  },
+  {
+    "matter_id": "MAT-2025-0321",
+    "matter_name": "Bishopsgate Tower Acquisition & Development",
+    "practice_area": "Commercial Real Estate",
+    "lead_partner": "Marcus Ravenscroft",
+    "client_name": "Apex Holdings Ltd",
+    "client_company_number": "12849012",
+    "status": "ACTIVE",
+    "opened_date": "2025-02-15",
+    "claim_value_gbp": 145000000.0,
+    "description": "Acquisition and structured leaseback of prime London commercial logistics and office hub.",
+    "adverse_parties": [
+      {
+        "name": "Bishopsgate Freehold Developments SPV",
+        "entity_type": "Corporate",
+        "role": "Vendor SPV",
+        "jurisdiction": "Jersey"
+      }
+    ],
+    "sra_notes": "Active retained real estate client. Dual representation barred without informed consent under SRA Rule 6.1."
+  }
+]
