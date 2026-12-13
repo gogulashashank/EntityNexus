@@ -1,0 +1,14 @@
+duckdb>=1.1.0
+networkx>=3.3
+pydantic>=2.8.0
+pandas>=2.1.0
+numpy>=1.26.0
+pyarrow>=15.0.0
+streamlit>=1.35.0
+requests>=2.32.0
+pytest>=8.2.0
+mcp>=2.0.0
+plotly>=5.22.0
+fastapi>=0.115.0
+uvicorn>=0.30.0
+psycopg[binary]>=3.2.0

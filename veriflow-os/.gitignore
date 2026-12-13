@@ -1,0 +1,8 @@
+data/policy_lab.sqlite3*
+data/review_cases.sqlite3*
+data/mcp_audit_log.jsonl
+data/veriflow.duckdb
+data/exports/
+exports/
+frontend/dist/
+frontend/node_modules/

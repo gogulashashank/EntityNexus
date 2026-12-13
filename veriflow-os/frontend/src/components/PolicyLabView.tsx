@@ -1,0 +1,1127 @@
+import { useMemo, useState } from "react";
+import {
+  AlertCircle,
+  ArrowRight,
+  ClipboardCheck,
+  FileSearch,
+  Filter,
+  FlaskConical,
+  Info,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  SlidersHorizontal,
+  UserCheck,
+  X,
+} from "lucide-react";
+import type {
+  PolicyLabCaseComparison,
+  PolicyLabReplayResponse,
+  PolicyLabSampleEvalResponse,
+  ReviewActor,
+} from "../types";
+
+interface PolicyLabViewProps {
+  replay: PolicyLabReplayResponse | null;
+  selectedCase: PolicyLabCaseComparison | null;
+  sampleEval: PolicyLabSampleEvalResponse | null;
+  capacityInput: number;
+  loading: boolean;
+  mutating: boolean;
+  caseLoading: boolean;
+  errorMessage: string | null;
+  onDismissError: () => void;
+  onChangeCapacity: (nextCapacity: number) => void;
+  onRunComparison: (capacity: number) => void;
+  onInspectPayment: (paymentId: string) => void;
+  onCloseCase: () => void;
+  onRecordDecision: (
+    outcome: "approve_sandbox" | "request_revision" | "keep_baseline",
+    rationale: string,
+    reviewerId: string
+  ) => Promise<boolean>;
+  onActivatePolicyB: (decisionId: string, actorId: string) => Promise<boolean>;
+  onRevertPolicyA: (actorId: string) => Promise<boolean>;
+  onEvaluateSample: () => void;
+}
+
+type FilterKey =
+  | "all"
+  | "allowed_to_held"
+  | "held_to_allowed"
+  | "scripted_high_risk"
+  | "legitimate_newly_held"
+  | "verification_failed"
+  | "not_verified";
+
+function formatUsd(amount: number) {
+  return `$${amount.toLocaleString("en-US", {
+    minimumFractionDigits: amount % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatTs(iso: string | null | undefined) {
+  if (!iso) return "—";
+  try {
+    return new Date(iso).toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function verificationBadge(status: string) {
+  switch (status) {
+    case "verification_failed":
+      return {
+        label: "Verification failed",
+        cls: "bg-red-50 text-red-900 border-red-300",
+      };
+    case "not_verified":
+      return {
+        label: "Not verified",
+        cls: "bg-amber-50 text-amber-900 border-amber-300",
+      };
+    case "verified":
+      return {
+        label: "Independently verified",
+        cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
+      };
+    default:
+      return {
+        label: "Unchanged account",
+        cls: "bg-slate-100 text-slate-700 border-slate-200",
+      };
+  }
+}
+
+export function PolicyLabView({
+  replay,
+  selectedCase,
+  sampleEval,
+  capacityInput,
+  loading,
+  mutating,
+  caseLoading,
+  errorMessage,
+  onDismissError,
+  onChangeCapacity,
+  onRunComparison,
+  onInspectPayment,
+  onCloseCase,
+  onRecordDecision,
+  onActivatePolicyB,
+  onRevertPolicyA,
+  onEvaluateSample,
+}: PolicyLabViewProps) {
+  const [activeFilter, setActiveFilter] = useState<FilterKey>("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+
+  // Decision recording form state
+  const [decisionOutcome, setDecisionOutcome] = useState<
+    "approve_sandbox" | "request_revision" | "keep_baseline"
+  >("approve_sandbox");
+  const [reviewerId, setReviewerId] = useState<string>("approver_david");
+  const [rationale, setRationale] = useState<string>("");
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const changedPayments = replay?.changed_payments ?? [];
+
+  const filterCounts = useMemo(() => {
+    return {
+      all: changedPayments.length,
+      allowed_to_held: changedPayments.filter((c) => c.change_type === "allowed_to_held").length,
+      held_to_allowed: changedPayments.filter((c) => c.change_type === "held_to_allowed").length,
+      scripted_high_risk: changedPayments.filter((c) => c.risk_class === "scripted_high_risk")
+        .length,
+      legitimate_newly_held: changedPayments.filter((c) => c.risk_class !== "scripted_high_risk")
+        .length,
+      verification_failed: changedPayments.filter(
+        (c) => c.bank_change_verification_status === "verification_failed"
+      ).length,
+      not_verified: changedPayments.filter(
+        (c) => c.bank_change_verification_status === "not_verified"
+      ).length,
+    };
+  }, [changedPayments]);
+
+  const filteredPayments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return changedPayments.filter((c) => {
+      if (activeFilter === "allowed_to_held" && c.change_type !== "allowed_to_held") return false;
+      if (activeFilter === "held_to_allowed" && c.change_type !== "held_to_allowed") return false;
+      if (activeFilter === "scripted_high_risk" && c.risk_class !== "scripted_high_risk")
+        return false;
+      if (activeFilter === "legitimate_newly_held" && c.risk_class === "scripted_high_risk")
+        return false;
+      if (
+        activeFilter === "verification_failed" &&
+        c.bank_change_verification_status !== "verification_failed"
+      )
+        return false;
+      if (
+        activeFilter === "not_verified" &&
+        c.bank_change_verification_status !== "not_verified"
+      )
+        return false;
+
+      if (q) {
+        const hay =
+          `${c.payment_id} ${c.supplier_name} ${c.supplier_id} ${c.destination_country}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [changedPayments, activeFilter, searchQuery]);
+
+  if (loading && !replay) {
+    return (
+      <div className="soft-card p-8 flex items-center gap-3 text-slate-600">
+        <RefreshCw className="w-5 h-5 animate-spin text-slate-500" />
+        <span>Running deterministic replay across 1,000 synthetic supplier payments...</span>
+      </div>
+    );
+  }
+
+  if (!replay) {
+    return (
+      <div className="soft-card p-8 space-y-4">
+        <p className="text-slate-700 font-medium">
+          Policy comparison replay could not be loaded.
+        </p>
+        {errorMessage && (
+          <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-900">
+            {errorMessage}
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => onRunComparison(capacityInput)}
+          className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold cursor-pointer"
+        >
+          Run policy comparison
+        </button>
+      </div>
+    );
+  }
+
+  const { summary, lab_state: labState } = replay;
+  const activeSandbox = labState.active_sandbox_policy;
+  const decisions = labState.decision_history ?? [];
+  const actors: ReviewActor[] = Object.values(labState.actors ?? {});
+  const latestApprovedDecision = decisions.find((d) => d.outcome === "approve_sandbox");
+
+  const handleSaveDecision = async () => {
+    setFormError(null);
+    if (!rationale.trim()) {
+      setFormError("Please enter a short rationale before saving a policy decision.");
+      return;
+    }
+    const ok = await onRecordDecision(decisionOutcome, rationale.trim(), reviewerId);
+    if (ok) {
+      setRationale("");
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Error Banner */}
+      {(errorMessage || formError) && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 flex items-start justify-between gap-3 text-sm text-red-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold">Could not complete request</div>
+              <p className="mt-0.5">{formError || errorMessage}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setFormError(null);
+              onDismissError();
+            }}
+            className="text-xs font-semibold text-red-700 hover:underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Replay Controls & Policy A vs Policy B Definition */}
+      <section aria-label="Policy comparison setup" className="soft-card p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-600">
+                <FlaskConical className="w-4 h-4 text-slate-700" />
+                Deterministic Batch Replay ({summary.batch_size.toLocaleString("en-US")} payments)
+              </span>
+              <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-xs font-semibold text-amber-900">
+                {replay.synthetic_notice}
+              </span>
+              <span className="text-xs font-mono text-slate-500">
+                Dataset {replay.dataset_version}
+              </span>
+            </div>
+            <p className="text-sm text-slate-600 max-w-3xl">
+              Compare current baseline supplier payment rules against adding a hold when a supplier’s destination bank account changes without independent verification.
+            </p>
+          </div>
+
+          {/* Primary Replay Action + Editable Capacity */}
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-slate-700 flex items-center gap-1">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
+                Review team capacity
+              </span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  aria-label="Review team capacity for this batch"
+                  value={capacityInput}
+                  onChange={(e) => {
+                    const v = Math.max(1, Math.min(1000, Number(e.target.value) || 1));
+                    onChangeCapacity(v);
+                  }}
+                  className="w-24 px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono-tabular bg-white"
+                />
+                {[80, 100, 120, 150].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => onChangeCapacity(preset)}
+                    className={`px-2.5 py-2 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      capacityInput === preset
+                        ? "bg-slate-900 text-white border-slate-900"
+                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </label>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => onRunComparison(capacityInput)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-60 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>{loading ? "Running..." : "Run policy comparison"}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Policy A vs Policy B Rule Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-bold text-slate-900">
+                {replay.policies.policy_a_baseline.policy_name}
+              </span>
+              <span className="text-xs font-mono text-slate-500">
+                {replay.policies.policy_a_baseline.policy_version}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {replay.policies.policy_a_baseline.summary}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-bold text-slate-900">
+                {replay.policies.policy_b_proposed.policy_name}
+              </span>
+              <span className="text-xs font-mono text-indigo-700 font-semibold">
+                {replay.policies.policy_b_proposed.policy_version}
+              </span>
+            </div>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              {replay.policies.policy_b_proposed.summary}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Replay Results Summary Grid — Zero Hardcoded Numbers */}
+      <section aria-label="Replay results summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* 1. Reviewed Payments Under Each Policy */}
+        <div className="soft-card p-5 space-y-2">
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Reviewed Payments (Same {summary.batch_size.toLocaleString("en-US")}-Payment Batch)
+          </div>
+          <div className="flex items-baseline justify-between gap-2 pt-1">
+            <div>
+              <div className="text-xs text-slate-500">Policy A (Baseline)</div>
+              <div className="text-2xl font-bold font-mono-tabular text-slate-900">
+                {summary.policy_a.held_count}{" "}
+                <span className="text-sm font-medium text-slate-500">
+                  ({summary.policy_a.held_share_pct}%)
+                </span>
+              </div>
+            </div>
+            <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+            <div className="text-right">
+              <div className="text-xs text-indigo-700 font-semibold">Policy B (Proposed)</div>
+              <div className="text-2xl font-bold font-mono-tabular text-indigo-900">
+                {summary.policy_b.held_count}{" "}
+                <span className="text-sm font-medium text-indigo-600">
+                  ({summary.policy_b.held_share_pct}%)
+                </span>
+              </div>
+            </div>
+          </div>
+          <p className="text-xs text-slate-500">
+            Net review volume change:{" "}
+            <strong className="text-slate-800">
+              {summary.decision_changes.net_review_delta >= 0 ? "+" : ""}
+              {summary.decision_changes.net_review_delta} reviews
+            </strong>
+          </p>
+        </div>
+
+        {/* 2. Decision Changes */}
+        <div className="soft-card p-5 space-y-2">
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Decision Changes
+          </div>
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2">
+              <div className="text-[11px] font-medium text-amber-900">Allowed → Held</div>
+              <div className="text-2xl font-bold font-mono-tabular text-amber-950">
+                {summary.decision_changes.allowed_to_held}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
+              <div className="text-[11px] font-medium text-slate-600">Held → Allowed</div>
+              <div className="text-2xl font-bold font-mono-tabular text-slate-900">
+                {summary.decision_changes.held_to_allowed}
+              </div>
+            </div>
+          </div>
+          <p className="text-xs text-slate-500">
+            Total payments whose outcome changed:{" "}
+            <strong className="text-slate-800">{summary.decision_changes.total_changed}</strong>
+          </p>
+        </div>
+
+        {/* 3. Scripted High-Risk & Legitimate Trade-Off */}
+        <div className="soft-card p-5 space-y-2">
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Control Trade-Off (Policy B)
+          </div>
+          <div className="space-y-1.5 text-sm pt-1">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-600 text-xs">Scripted high-risk newly held</span>
+              <span className="font-bold font-mono-tabular text-emerald-700">
+                {summary.scripted_high_risk.newly_held_by_policy_b}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-600 text-xs">Scripted high-risk still allowed</span>
+              <span className="font-bold font-mono-tabular text-amber-800">
+                {summary.scripted_high_risk.still_allowed_both}
+              </span>
+            </div>
+            <div className="flex items-center justify-between pt-1 border-t border-slate-100">
+              <span className="text-slate-600 text-xs">Legitimate payments newly held</span>
+              <span className="font-bold font-mono-tabular text-slate-900">
+                {summary.legitimate_newly_held.total}{" "}
+                <span className="text-[11px] font-normal text-slate-500">
+                  ({summary.legitimate_newly_held.not_verified} not verified ·{" "}
+                  {summary.legitimate_newly_held.verification_failed} failed)
+                </span>
+              </span>
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Independently verified changes allowed cleanly under both:{" "}
+            <strong>{summary.verified_bank_changes.allowed_both}</strong> ({summary.verified_bank_changes.held_by_baseline_rules} large held by baseline).
+          </p>
+        </div>
+
+        {/* 4. Review Workload vs. Editable Capacity */}
+        <div
+          className={`soft-card p-5 space-y-2 border-2 ${
+            summary.workload.policy_b.delta > 0
+              ? "border-amber-300 bg-amber-50/40"
+              : "border-emerald-200 bg-emerald-50/30"
+          }`}
+        >
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+            Workload vs. Team Capacity
+          </div>
+          <div className="pt-1 space-y-1">
+            <div className="text-xs text-slate-600">Policy B queue vs. {summary.workload.review_capacity} capacity:</div>
+            <div
+              className={`text-2xl font-bold font-mono-tabular ${
+                summary.workload.policy_b.delta > 0 ? "text-amber-900" : "text-emerald-800"
+              }`}
+            >
+              {summary.workload.policy_b.status_label}
+            </div>
+            <div className="text-xs text-slate-600">
+              Policy A baseline: <strong>{summary.workload.policy_a.status_label}</strong>
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-600 leading-snug pt-1 border-t border-slate-200/70">
+            {summary.workload.capacity_assumption}
+          </p>
+        </div>
+      </section>
+
+      {/* Case Drill-Down Side-by-Side Comparison (opens when a row or reference case is inspected) */}
+      {(selectedCase || caseLoading) && (
+        <section
+          aria-label="Selected payment comparison"
+          className="soft-card p-6 border-2 border-slate-900 space-y-5"
+        >
+          {caseLoading && !selectedCase ? (
+            <div className="flex items-center gap-2 text-sm text-slate-600">
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              <span>Loading case comparison...</span>
+            </div>
+          ) : (
+            selectedCase && (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Case Drill-Down · {selectedCase.payment.payment_id}
+                      </span>
+                      <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-xs font-semibold text-amber-900">
+                        {selectedCase.synthetic_notice}
+                      </span>
+                      <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-900 text-white">
+                        {selectedCase.decision_change.summary}
+                      </span>
+                    </div>
+                    <h2 className="text-lg font-bold text-slate-900">
+                      {selectedCase.payment.supplier_name} — {formatUsd(selectedCase.payment.amount_usd)}{" "}
+                      {selectedCase.payment.currency} ({selectedCase.payment.destination_country})
+                    </h2>
+                    <p className="text-xs text-slate-600">
+                      Instruction: {selectedCase.payment.stated_reason} · Intermediary companies:{" "}
+                      {selectedCase.payment.intermediary_count} · Prior account:{" "}
+                      <span className="font-mono">{selectedCase.payment.prior_destination_account}</span> →
+                      Submitted account:{" "}
+                      <span className="font-mono">{selectedCase.payment.destination_account}</span>
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onCloseCase}
+                    aria-label="Close case comparison"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Close</span>
+                  </button>
+                </div>
+
+                {/* Bank Change Evidence Banner */}
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      Destination Account Verification Evidence
+                    </div>
+                    <p className="text-sm text-slate-800 font-medium">
+                      {selectedCase.payment.verification_detail}
+                    </p>
+                  </div>
+                  <span
+                    className={`text-xs font-semibold px-3 py-1 rounded-full border ${
+                      verificationBadge(selectedCase.payment.bank_change_verification_status).cls
+                    }`}
+                  >
+                    {verificationBadge(selectedCase.payment.bank_change_verification_status).label} (
+                    {selectedCase.payment.bank_change_verification_status})
+                  </span>
+                </div>
+
+                {/* Policy A vs Policy B Explanations */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {[selectedCase.policy_a_result, selectedCase.policy_b_result].map((pol) => {
+                    const isHold = pol.decision === "HOLD";
+                    return (
+                      <div
+                        key={pol.policy_id}
+                        className={`rounded-xl border p-5 space-y-3 ${
+                          isHold
+                            ? "border-amber-300 bg-amber-50/40"
+                            : "border-emerald-200 bg-emerald-50/40"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-mono text-slate-500">
+                              {pol.policy_version}
+                            </div>
+                            <div className="text-base font-bold text-slate-900">
+                              {pol.policy_name}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-3 py-1 rounded-full text-xs font-bold border ${
+                              isHold
+                                ? "bg-amber-100 text-amber-950 border-amber-300"
+                                : "bg-emerald-100 text-emerald-900 border-emerald-300"
+                            }`}
+                          >
+                            {pol.decision_label} ({pol.decision})
+                          </span>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                            Matched rules
+                          </div>
+                          {pol.matched_rules.length === 0 ? (
+                            <p className="text-xs text-slate-600">
+                              None — passed without triggering a hold rule.
+                            </p>
+                          ) : (
+                            <ul className="space-y-1.5">
+                              {pol.matched_rules.map((r) => (
+                                <li
+                                  key={r.rule_id}
+                                  className="rounded-lg bg-white border border-slate-200 px-3 py-2 text-xs"
+                                >
+                                  <span className="font-bold text-slate-900">
+                                    {r.rule_id} · {r.title}
+                                  </span>{" "}
+                                  <span className="font-mono text-[11px] text-slate-500">
+                                    ({r.policy_version})
+                                  </span>
+                                  <div className="text-slate-700 mt-0.5">{r.reason}</div>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                            Evidence evaluated
+                          </div>
+                          <ul className="space-y-1 text-xs text-slate-700 bg-white border border-slate-200 rounded-lg p-3">
+                            {pol.evidence_used.map((ev, idx) => (
+                              <li key={`${ev.field}-${idx}`}>
+                                <strong>{ev.field}:</strong> {ev.value}{" "}
+                                <span className="text-slate-500">
+                                  ({ev.state} · {ev.source})
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <div className="rounded-lg bg-white border border-slate-200 p-3 text-xs space-y-1">
+                          <div className="font-semibold text-slate-800">What the reviewer verifies next</div>
+                          <p className="text-slate-700">{pol.next_action}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Held-out Synthetic Evaluation Label Disclosure */}
+                <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong>Held-out benchmark label (not visible to policies):</strong>{" "}
+                    <code>{selectedCase.eval_label_reference.risk_class}</code> ·{" "}
+                    <code>{selectedCase.eval_label_reference.scenario_tag}</code> —{" "}
+                    {selectedCase.eval_label_reference.notes}
+                  </span>
+                </div>
+              </>
+            )
+          )}
+        </section>
+      )}
+
+      {/* Filterable Changed Decisions Table */}
+      <section aria-label="Changed decisions" className="soft-card p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">
+              Changed Decisions ({filteredPayments.length} shown of {changedPayments.length} changed)
+            </h2>
+            <p className="text-xs text-slate-500">
+              Select any payment row to compare Policy A vs. Policy B rules, verification evidence, and next reviewer steps.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {replay.reference_samples.verified_bank_changes[0] && (
+              <button
+                type="button"
+                onClick={() =>
+                  onInspectPayment(replay.reference_samples.verified_bank_changes[0].payment_id)
+                }
+                className="px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-900 text-xs font-medium hover:bg-emerald-100 cursor-pointer"
+              >
+                Sample verified change ({replay.reference_samples.verified_bank_changes[0].payment_id})
+              </button>
+            )}
+            {replay.reference_samples.still_allowed_high_risk[0] && (
+              <button
+                type="button"
+                onClick={() =>
+                  onInspectPayment(replay.reference_samples.still_allowed_high_risk[0].payment_id)
+                }
+                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 text-xs font-medium hover:bg-slate-100 cursor-pointer"
+              >
+                Sample high-risk still allowed ({replay.reference_samples.still_allowed_high_risk[0].payment_id})
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Filter Chips & Search */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter changed payments">
+            <Filter className="w-3.5 h-3.5 text-slate-400 mr-1" />
+            {(
+              [
+                ["all", `All changed (${filterCounts.all})`],
+                ["allowed_to_held", `Allowed → Held (${filterCounts.allowed_to_held})`],
+                ["held_to_allowed", `Held → Allowed (${filterCounts.held_to_allowed})`],
+                ["scripted_high_risk", `Scripted high-risk newly held (${filterCounts.scripted_high_risk})`],
+                ["legitimate_newly_held", `Legitimate newly held (${filterCounts.legitimate_newly_held})`],
+                ["not_verified", `Not verified (${filterCounts.not_verified})`],
+                ["verification_failed", `Verification failed (${filterCounts.verification_failed})`],
+              ] as Array<[FilterKey, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveFilter(key)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                  activeFilter === key
+                    ? "bg-slate-900 text-white border-slate-900"
+                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <input
+            type="search"
+            aria-label="Search changed payments by ID or supplier"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter by ID or supplier..."
+            className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm bg-white w-full sm:w-56"
+          />
+        </div>
+
+        {/* Responsive Table */}
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-left border-collapse text-sm">
+            <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase tracking-wider text-slate-500">
+              <tr>
+                <th className="py-3 px-4 font-semibold">Payment</th>
+                <th className="py-3 px-4 font-semibold">Supplier</th>
+                <th className="py-3 px-4 font-semibold">Amount</th>
+                <th className="py-3 px-4 font-semibold">Bank Verification</th>
+                <th className="py-3 px-4 font-semibold">Policy A → Policy B</th>
+                <th className="py-3 px-4 font-semibold">Rule Triggered</th>
+                <th className="py-3 px-4 font-semibold text-right">Details</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 bg-white">
+              {filteredPayments.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-sm text-slate-500">
+                    No changed payments match the current filter.
+                  </td>
+                </tr>
+              ) : (
+                filteredPayments.map((row) => {
+                  const vb = verificationBadge(row.bank_change_verification_status);
+                  const isSelected = selectedCase?.payment.payment_id === row.payment_id;
+                  return (
+                    <tr
+                      key={row.payment_id}
+                      className={`hover:bg-slate-50 transition ${
+                        isSelected ? "bg-indigo-50/50" : ""
+                      }`}
+                    >
+                      <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900">
+                        {row.payment_id}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-900">{row.supplier_name}</div>
+                        <div className="text-xs text-slate-500">
+                          {row.supplier_id} · {row.destination_country} ·{" "}
+                          {row.risk_class === "scripted_high_risk"
+                            ? "Scripted high-risk"
+                            : "Legitimate fixture"}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 font-mono-tabular font-semibold text-slate-900">
+                        {formatUsd(row.amount_usd)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${vb.cls}`}
+                        >
+                          {vb.label}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-xs font-semibold">
+                        <span className="text-emerald-700">{row.policy_a_decision}</span>{" "}
+                        <span className="text-slate-400">→</span>{" "}
+                        <span className="text-amber-800">{row.policy_b_decision}</span>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-700">
+                        {row.policy_b_rules.join(", ")}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onInspectPayment(row.payment_id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-900 hover:text-white hover:border-slate-900 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                        >
+                          <FileSearch className="w-3.5 h-3.5" />
+                          <span>Inspect</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Turn the Result Into a Decision + Sandbox Activation */}
+      <section aria-label="Policy governance decision and sandbox state" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Record Decision Form */}
+        <div className="lg:col-span-6 soft-card p-6 space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                <ClipboardCheck className="w-4 h-4 text-slate-700" />
+                <span>Policy Decision</span>
+              </div>
+              <h2 className="text-lg font-bold text-slate-900 mt-0.5">
+                Record Outcome for Policy B
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {labState.storage && (
+                <span
+                  title={labState.storage.label}
+                  className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
+                    labState.storage.backend === "postgres"
+                      ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                      : "bg-amber-50 text-amber-900 border-amber-200"
+                  }`}
+                >
+                  {labState.storage.backend === "postgres"
+                    ? "Shared Postgres"
+                    : labState.storage.provider_hint === "sqlite_tmp"
+                    ? "Ephemeral /tmp SQLite"
+                    : "Local SQLite"}
+                </span>
+              )}
+              <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                Simulated reviewer
+              </span>
+            </div>
+          </div>
+
+          <fieldset className="space-y-2">
+            <legend className="text-xs font-semibold text-slate-700 mb-1">
+              Select disposition
+            </legend>
+            {(
+              [
+                [
+                  "approve_sandbox",
+                  "Approve for sandbox use",
+                  "Enables activating Policy B inside this isolated sandbox session.",
+                ],
+                [
+                  "request_revision",
+                  "Request revision",
+                  "Flags policy tuning needed (e.g., exempt low-value invoices or add review staff).",
+                ],
+                [
+                  "keep_baseline",
+                  "Keep the baseline",
+                  "Retains Policy A only without enabling the bank-change rule.",
+                ],
+              ] as const
+            ).map(([val, title, desc]) => (
+              <label
+                key={val}
+                className={`flex items-start gap-3 rounded-xl border p-3 cursor-pointer transition ${
+                  decisionOutcome === val
+                    ? "border-slate-900 bg-slate-50"
+                    : "border-slate-200 bg-white hover:bg-slate-50/70"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="policy_outcome"
+                  value={val}
+                  checked={decisionOutcome === val}
+                  onChange={() => setDecisionOutcome(val)}
+                  className="mt-1"
+                />
+                <span className="text-xs">
+                  <strong className="block text-sm text-slate-900">{title}</strong>
+                  <span className="text-slate-600">{desc}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+
+          <label className="block space-y-1">
+            <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+              <UserCheck className="w-3.5 h-3.5 text-slate-500" />
+              Simulated reviewer
+            </span>
+            <select
+              value={reviewerId}
+              onChange={(e) => setReviewerId(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+            >
+              {actors.map((a) => (
+                <option key={a.actor_id} value={a.actor_id}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-xs font-semibold text-slate-700">
+              Short rationale (required)
+            </span>
+            <textarea
+              rows={2}
+              aria-label="Policy decision rationale"
+              value={rationale}
+              onChange={(e) => {
+                setRationale(e.target.value);
+                if (formError) setFormError(null);
+              }}
+              placeholder="e.g., Policy B catches 18 high-risk redirects; expanding review capacity to 130 handles the 116 total holds."
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm bg-white"
+            />
+          </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <p className="text-[11px] text-slate-500 max-w-xs">
+              Saving a decision records dataset &amp; policy versions but does not change the active sandbox policy until you activate it.
+            </p>
+            <button
+              type="button"
+              disabled={mutating}
+              onClick={handleSaveDecision}
+              className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+            >
+              Save policy decision
+            </button>
+          </div>
+        </div>
+
+        {/* Active Sandbox Policy + Live Sample Tester */}
+        <div className="lg:col-span-6 soft-card p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Sandbox Execution State
+              </div>
+              <h2 className="text-lg font-bold text-slate-900 mt-0.5">
+                {activeSandbox.active_policy_name}
+              </h2>
+            </div>
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-bold border ${
+                activeSandbox.active_policy_id === "policy_b_proposed"
+                  ? "bg-indigo-600 text-white border-indigo-600"
+                  : "bg-slate-100 text-slate-800 border-slate-300"
+              }`}
+            >
+              {activeSandbox.status_label} · {activeSandbox.active_policy_version}
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-600 leading-relaxed">{activeSandbox.note}</p>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {activeSandbox.active_policy_id !== "policy_b_proposed" && (
+              <button
+                type="button"
+                disabled={mutating || !latestApprovedDecision}
+                onClick={() => {
+                  if (latestApprovedDecision) {
+                    onActivatePolicyB(latestApprovedDecision.decision_id, reviewerId);
+                  }
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-45 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Activate Policy B in sandbox</span>
+              </button>
+            )}
+
+            {activeSandbox.active_policy_id === "policy_b_proposed" && (
+              <button
+                type="button"
+                disabled={mutating}
+                onClick={() => onRevertPolicyA(reviewerId)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-semibold hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Restore Policy A (Baseline)</span>
+              </button>
+            )}
+
+            {!latestApprovedDecision &&
+              activeSandbox.active_policy_id !== "policy_b_proposed" && (
+                <span className="text-xs text-slate-500">
+                  Save an “Approve for sandbox use” decision first to enable sandbox activation.
+                </span>
+              )}
+          </div>
+
+          {/* Live Proof That Sandbox Activation Changes Subsequent Evaluations */}
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-800">
+                Verify Active Sandbox Policy on a Sample Payment
+              </div>
+              <button
+                type="button"
+                disabled={mutating}
+                onClick={onEvaluateSample}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+              >
+                Test unverified bank change ($42,500)
+              </button>
+            </div>
+
+            {sampleEval && (
+              <div className="rounded-lg bg-white border border-slate-200 p-3 text-xs space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900">
+                    {sampleEval.payment_input.supplier_name} ·{" "}
+                    {formatUsd(sampleEval.payment_input.amount_usd)} (destination changed ·{" "}
+                    <code>{sampleEval.payment_input.bank_change_verification_status}</code>)
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full font-bold border ${
+                      sampleEval.evaluation.decision === "HOLD"
+                        ? "bg-amber-100 text-amber-950 border-amber-300"
+                        : "bg-emerald-100 text-emerald-900 border-emerald-300"
+                    }`}
+                  >
+                    {sampleEval.evaluation.decision_label} ({sampleEval.evaluation.policy_version})
+                  </span>
+                </div>
+                <p className="text-slate-700">{sampleEval.evaluation.reason}</p>
+              </div>
+            )}
+          </div>
+
+          {/* Future Capability Note — Distinct from Fixed-Batch Replay */}
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 flex items-start gap-2.5 text-xs text-slate-600">
+            <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+            <div>
+              <strong className="text-slate-800">Future Capability — Shadow Mode:</strong>{" "}
+              {labState.future_capability_note}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Persisted Saved Policy Decisions Log */}
+      <section aria-label="Saved policy decisions" className="soft-card p-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-bold text-slate-900">
+            Saved Policy Decisions (Session History)
+          </h3>
+          <span className="text-xs text-slate-500">
+            {decisions.length} saved {decisions.length === 1 ? "decision" : "decisions"}
+          </span>
+        </div>
+
+        {decisions.length === 0 ? (
+          <p className="text-sm text-slate-500">
+            No policy decision recorded in this session yet. Select an outcome above and enter a short rationale to save.
+          </p>
+        ) : (
+          <ul className="space-y-3">
+            {decisions.map((d) => {
+              const isActivatedByThis = activeSandbox.activated_by_decision_id === d.decision_id;
+              return (
+                <li
+                  key={d.decision_id}
+                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-sm space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900">{d.outcome_label}</span>
+                      <span className="font-mono text-xs text-slate-500">{d.decision_id}</span>
+                      {isActivatedByThis ? (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-300">
+                          Active in sandbox
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-white text-slate-600 border border-slate-200">
+                          Saved decision only (not active)
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs text-slate-500">{formatTs(d.created_at)}</span>
+                  </div>
+                  <p className="text-xs text-slate-800">{d.rationale}</p>
+                  <div className="text-[11px] text-slate-500 flex flex-wrap gap-3">
+                    <span>Reviewer: {d.reviewer_name}</span>
+                    <span>Dataset: {d.dataset_version}</span>
+                    <span>
+                      Policies: {d.policy_a_version} vs {d.policy_b_version}
+                    </span>
+                    <span>
+                      Capacity assumption: {d.review_capacity} ({d.comparison_counts.policy_b_capacity_status})
+                    </span>
+                    <span>
+                      Held: A={d.comparison_counts.policy_a_held}, B={d.comparison_counts.policy_b_held}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
