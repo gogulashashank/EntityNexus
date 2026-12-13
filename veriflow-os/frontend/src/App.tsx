@@ -20,6 +20,7 @@ import type {
   OverviewResponse,
   PolicyLabCaseComparison,
   PolicyLabReplayResponse,
+  PolicyLabRuleConfig,
   PolicyLabSampleEvalResponse,
   PolicyOverrides,
   ReviewCase,
@@ -32,6 +33,23 @@ import type {
 const API_BASE = import.meta.env.VITE_API_URL ?? "";
 const SESSION_KEY = "veriflow_session_id";
 const CASE_KEY = "veriflow_active_case_id";
+
+const DEFAULT_POLICY_B_CONFIG: PolicyLabRuleConfig = {
+  bank_change_min_amount_usd: 0,
+  always_hold_failed_verification: true,
+  large_payment_threshold_usd: 100_000,
+  ownership_min_intermediaries: 3,
+};
+
+function buildPolicyBQueryParams(cfg: PolicyLabRuleConfig): string {
+  const params = new URLSearchParams({
+    bank_change_min_amount_usd: String(cfg.bank_change_min_amount_usd),
+    always_hold_failed_verification: String(cfg.always_hold_failed_verification),
+    large_payment_threshold_usd: String(cfg.large_payment_threshold_usd),
+    ownership_min_intermediaries: String(cfg.ownership_min_intermediaries),
+  });
+  return params.toString();
+}
 
 const DEFAULT_POLICY: PolicyOverrides = {
   base_transfer_limit_usd: 250_000,
@@ -131,6 +149,9 @@ export function App() {
 
   // Policy Lab state
   const [capacityInput, setCapacityInput] = useState<number>(100);
+  const [policyBConfig, setPolicyBConfig] = useState<PolicyLabRuleConfig>(DEFAULT_POLICY_B_CONFIG);
+  const replaySeqRef = useRef<number>(0);
+  const replayDebounceRef = useRef<number | null>(null);
   const [policyReplay, setPolicyReplay] = useState<PolicyLabReplayResponse | null>(null);
   const [selectedPolicyCase, setSelectedPolicyCase] = useState<PolicyLabCaseComparison | null>(
     null
@@ -233,52 +254,102 @@ export function App() {
 
   // --- Policy Lab handlers ---
   const fetchPolicyReplay = useCallback(
-    async (sid: string, capacity: number) => {
+    async (
+      sid: string,
+      capacity: number,
+      cfg: PolicyLabRuleConfig = policyBConfig
+    ) => {
+      const seq = ++replaySeqRef.current;
       setPolicyLoading(true);
       setPolicyError(null);
       try {
-        const res = await fetch(`${API_BASE}/api/policy-lab/replay?capacity=${capacity}`, {
-          headers: { "X-VeriFlow-Session": sid },
-        });
+        const res = await fetch(
+          `${API_BASE}/api/policy-lab/replay?capacity=${capacity}&${buildPolicyBQueryParams(cfg)}`,
+          { headers: { "X-VeriFlow-Session": sid } }
+        );
+        if (seq !== replaySeqRef.current) return;
         if (!res.ok) {
           setPolicyError(await parseApiError(res));
           return;
         }
         const data: PolicyLabReplayResponse = await res.json();
-        setPolicyReplay(data);
+        if (seq === replaySeqRef.current) {
+          setPolicyReplay(data);
+        }
       } catch {
-        setPolicyError("Network error while running Policy Lab replay.");
+        if (seq === replaySeqRef.current) {
+          setPolicyError("Network error while running Policy Lab replay.");
+        }
       } finally {
-        setPolicyLoading(false);
+        if (seq === replaySeqRef.current) {
+          setPolicyLoading(false);
+        }
       }
     },
-    []
+    [policyBConfig]
+  );
+
+  const handleInspectPayment = useCallback(
+    async (
+      paymentId: string,
+      cfg: PolicyLabRuleConfig = policyBConfig,
+      sid: string = sessionId
+    ) => {
+      setPolicyCaseLoading(true);
+      setPolicyError(null);
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/policy-lab/payments/${encodeURIComponent(paymentId)}?${buildPolicyBQueryParams(cfg)}`,
+          { headers: { "X-VeriFlow-Session": sid } }
+        );
+        if (!res.ok) {
+          setPolicyError(await parseApiError(res));
+          return;
+        }
+        setSelectedPolicyCase(await res.json());
+      } catch {
+        setPolicyError("Network error while loading payment comparison details.");
+      } finally {
+        setPolicyCaseLoading(false);
+      }
+    },
+    [policyBConfig, sessionId]
   );
 
   const handleChangeCapacity = (nextCap: number) => {
     setCapacityInput(nextCap);
-    fetchPolicyReplay(sessionId, nextCap);
+    fetchPolicyReplay(sessionId, nextCap, policyBConfig);
   };
 
-  const handleInspectPayment = async (paymentId: string) => {
-    setPolicyCaseLoading(true);
-    setPolicyError(null);
-    try {
-      const res = await fetch(
-        `${API_BASE}/api/policy-lab/payments/${encodeURIComponent(paymentId)}`,
-        { headers: { "X-VeriFlow-Session": sessionId } }
-      );
-      if (!res.ok) {
-        setPolicyError(await parseApiError(res));
-        return;
+  const handleChangePolicyBConfig = (
+    nextCfg: PolicyLabRuleConfig,
+    immediate = false
+  ) => {
+    setPolicyBConfig(nextCfg);
+    if (replayDebounceRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(replayDebounceRef.current);
+      replayDebounceRef.current = null;
+    }
+    const runNow = () => {
+      fetchPolicyReplay(sessionId, capacityInput, nextCfg);
+      if (selectedPolicyCase) {
+        handleInspectPayment(selectedPolicyCase.payment.payment_id, nextCfg, sessionId);
       }
-      setSelectedPolicyCase(await res.json());
-    } catch {
-      setPolicyError("Network error while loading payment comparison details.");
-    } finally {
-      setPolicyCaseLoading(false);
+    };
+    if (immediate || typeof window === "undefined") {
+      runNow();
+    } else {
+      replayDebounceRef.current = window.setTimeout(runNow, 150);
     }
   };
+
+  useEffect(() => {
+    return () => {
+      if (replayDebounceRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(replayDebounceRef.current);
+      }
+    };
+  }, []);
 
   const handleRecordPolicyDecision = async (
     outcome: "approve_sandbox" | "request_revision" | "keep_baseline",
@@ -296,6 +367,7 @@ export function App() {
           rationale,
           reviewer_id: reviewerId,
           review_capacity: capacityInput,
+          policy_b_config: policyBConfig,
         }),
       });
       if (!res.ok) {
@@ -314,12 +386,19 @@ export function App() {
   };
 
   const handleEvaluateSample = useCallback(
-    async (sid: string = sessionId) => {
+    async (
+      sid: string = sessionId,
+      sampleOverride?: {
+        amount_usd?: number;
+        bank_change_verification_status?: string;
+        supplier_name?: string;
+      }
+    ) => {
       try {
         const res = await fetch(`${API_BASE}/api/policy-lab/evaluate-sample`, {
           method: "POST",
           headers: sessionHeaders(sid),
-          body: JSON.stringify({}),
+          body: JSON.stringify(sampleOverride ?? {}),
         });
         if (res.ok) {
           setSampleEval(await res.json());
@@ -669,12 +748,13 @@ export function App() {
       setSessionId(nextSession);
       setSelectedPolicyCase(null);
       setCapacityInput(100);
+      setPolicyBConfig(DEFAULT_POLICY_B_CONFIG);
       setReviewCase(null);
 
       if (activeView === "review") {
         await ensureReviewWorkbenchLoaded(nextSession, true);
       } else {
-        await fetchPolicyReplay(nextSession, 100);
+        await fetchPolicyReplay(nextSession, 100, DEFAULT_POLICY_B_CONFIG);
         await handleEvaluateSample(nextSession);
       }
     } catch {
@@ -897,19 +977,21 @@ export function App() {
             selectedCase={selectedPolicyCase}
             sampleEval={sampleEval}
             capacityInput={capacityInput}
+            policyBConfig={policyBConfig}
             loading={policyLoading}
             mutating={policyMutating}
             caseLoading={policyCaseLoading}
             errorMessage={policyError}
             onDismissError={() => setPolicyError(null)}
             onChangeCapacity={handleChangeCapacity}
-            onRunComparison={(cap) => fetchPolicyReplay(sessionId, cap)}
-            onInspectPayment={handleInspectPayment}
+            onChangePolicyBConfig={handleChangePolicyBConfig}
+            onRunComparison={(cap) => fetchPolicyReplay(sessionId, cap, policyBConfig)}
+            onInspectPayment={(pid) => handleInspectPayment(pid, policyBConfig, sessionId)}
             onCloseCase={() => setSelectedPolicyCase(null)}
             onRecordDecision={handleRecordPolicyDecision}
             onActivatePolicyB={handleActivatePolicyB}
             onRevertPolicyA={handleRevertPolicyA}
-            onEvaluateSample={() => handleEvaluateSample(sessionId)}
+            onEvaluateSample={(override) => handleEvaluateSample(sessionId, override)}
           />
         )}
 

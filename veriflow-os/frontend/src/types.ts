@@ -682,12 +682,21 @@ export interface PolicyLabCapacityMetrics {
   utilization_pct: number;
 }
 
+export interface PolicyLabRuleConfig {
+  bank_change_min_amount_usd: number;
+  always_hold_failed_verification: boolean;
+  large_payment_threshold_usd: number;
+  ownership_min_intermediaries: number;
+}
+
 export interface PolicyDecisionRecord {
   decision_id: string;
   session_id: string;
   dataset_version: string;
   policy_a_version: string;
   policy_b_version: string;
+  policy_b_config?: PolicyLabRuleConfig;
+  policy_b_is_tuned?: boolean;
   outcome: "approve_sandbox" | "request_revision" | "keep_baseline";
   outcome_label: string;
   rationale: string;
@@ -701,9 +710,12 @@ export interface PolicyDecisionRecord {
     allowed_to_held: number;
     held_to_allowed: number;
     scripted_high_risk_newly_held: number;
+    scripted_high_risk_newly_released?: number;
     scripted_high_risk_still_allowed: number;
     legitimate_newly_held: number;
+    legitimate_newly_allowed?: number;
     policy_b_capacity_status: string;
+    policy_b_config?: PolicyLabRuleConfig;
   };
   created_at: string;
 }
@@ -713,6 +725,8 @@ export interface ActiveSandboxPolicy {
   active_policy_id: string;
   active_policy_name: string;
   active_policy_version: string;
+  active_policy_b_config?: PolicyLabRuleConfig;
+  is_tuned?: boolean;
   status_label: string;
   activated_by_decision_id: string | null;
   previous_policy_id: string | null;
@@ -744,6 +758,8 @@ export interface PolicyLabReplayResponse {
   dataset_seed: number;
   synthetic_notice: string;
   replay_digest_sha256: string;
+  policy_b_config?: PolicyLabRuleConfig;
+  policy_b_is_tuned?: boolean;
   policies: Record<
     string,
     {
@@ -783,13 +799,16 @@ export interface PolicyLabReplayResponse {
       total: number;
       already_held_baseline: number;
       newly_held_by_policy_b: number;
+      newly_released_by_policy_b?: number;
       still_allowed_both: number;
     };
     legitimate_newly_held: {
       total: number;
       not_verified: number;
       verification_failed: number;
+      other_rules?: number;
     };
+    legitimate_newly_allowed?: number;
     verified_bank_changes: {
       total: number;
       allowed_both: number;
@@ -813,6 +832,8 @@ export interface PolicyLabReplayResponse {
 export interface PolicyLabCaseComparison {
   dataset_version: string;
   synthetic_notice: string;
+  policy_b_config?: PolicyLabRuleConfig;
+  policy_b_is_tuned?: boolean;
   payment: {
     payment_id: string;
     supplier_id: string;

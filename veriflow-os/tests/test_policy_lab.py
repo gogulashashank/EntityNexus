@@ -297,3 +297,185 @@ def test_saved_decision_persistence_sandbox_activation_and_revert():
     finally:
         client.post("/api/policy-lab/session/reset", headers=hdrs)
         client.post("/api/review/session/reset", headers=hdrs)
+
+
+def test_policy_b_rule_tuning_thresholds_and_bidirectional_changes():
+    client = TestClient(app)
+    sid, hdrs = _fresh_headers()
+    try:
+        base = client.get("/api/policy-lab/replay?capacity=100", headers=hdrs).json()
+
+        # 1. Raise bank-change floor to $35k with always_hold_failed=True and raise large threshold to $135k
+        tuned_res = client.get(
+            "/api/policy-lab/replay",
+            params={
+                "capacity": 100,
+                "bank_change_min_amount_usd": 35000,
+                "always_hold_failed_verification": True,
+                "large_payment_threshold_usd": 135000,
+                "ownership_min_intermediaries": 3,
+            },
+            headers=hdrs,
+        )
+        assert tuned_res.status_code == 200
+        tuned = tuned_res.json()
+        assert tuned["policy_b_is_tuned"] is True
+        assert tuned["replay_digest_sha256"] != base["replay_digest_sha256"]
+        assert "-tuned-" in tuned["summary"]["policy_b"]["policy_version"]
+
+        s = tuned["summary"]
+        assert s["policy_b"]["held_count"] + s["policy_b"]["allowed_count"] == BATCH_SIZE
+        assert s["decision_changes"]["allowed_to_held"] > 0
+        assert s["decision_changes"]["held_to_allowed"] > 0
+        assert s["decision_changes"]["total_changed"] == len(tuned["changed_payments"])
+        assert s["decision_changes"]["net_review_delta"] == (
+            s["policy_b"]["held_count"] - s["policy_a"]["held_count"]
+        )
+
+        # Case drill-down parity must match tuned replay results
+        h2a_row = next(
+            c for c in tuned["changed_payments"] if c["change_type"] == "held_to_allowed"
+        )
+        detail = client.get(
+            f"/api/policy-lab/payments/{h2a_row['payment_id']}",
+            params={
+                "bank_change_min_amount_usd": 35000,
+                "always_hold_failed_verification": True,
+                "large_payment_threshold_usd": 135000,
+                "ownership_min_intermediaries": 3,
+            },
+            headers=hdrs,
+        )
+        assert detail.status_code == 200
+        d = detail.json()
+        assert d["policy_a_result"]["decision"] == "HOLD"
+        assert d["policy_b_result"]["decision"] == "ALLOW"
+
+        # 2. Disabling always_hold_failed_verification lets low-value failed changes pass under the $35k floor
+        relaxed_failed = client.get(
+            "/api/policy-lab/replay",
+            params={
+                "capacity": 100,
+                "bank_change_min_amount_usd": 35000,
+                "always_hold_failed_verification": False,
+                "large_payment_threshold_usd": 135000,
+                "ownership_min_intermediaries": 3,
+            },
+            headers=hdrs,
+        ).json()
+        assert (
+            relaxed_failed["summary"]["policy_b"]["held_count"]
+            <= tuned["summary"]["policy_b"]["held_count"]
+        )
+
+        # 3. Tightening ownership depth to 2 intermediaries increases holds
+        tight_own = client.get(
+            "/api/policy-lab/replay",
+            params={
+                "capacity": 100,
+                "bank_change_min_amount_usd": 0,
+                "always_hold_failed_verification": True,
+                "large_payment_threshold_usd": 100000,
+                "ownership_min_intermediaries": 2,
+            },
+            headers=hdrs,
+        ).json()
+        assert tight_own["summary"]["policy_b"]["held_count"] > base["summary"]["policy_b"]["held_count"]
+
+        # 4. Out-of-bounds parameter returns HTTP 400
+        bad = client.get(
+            "/api/policy-lab/replay",
+            params={"ownership_min_intermediaries": 7},
+            headers=hdrs,
+        )
+        assert bad.status_code == 400
+    finally:
+        client.post("/api/policy-lab/session/reset", headers=hdrs)
+
+
+def test_tuned_policy_b_decision_activation_and_sample_enforcement():
+    client = TestClient(app)
+    sid, hdrs = _fresh_headers()
+    tuned_cfg = {
+        "bank_change_min_amount_usd": 50_000,
+        "always_hold_failed_verification": True,
+        "large_payment_threshold_usd": 120_000,
+        "ownership_min_intermediaries": 3,
+    }
+    try:
+        dec_res = client.post(
+            "/api/policy-lab/decisions",
+            json={
+                "outcome": "approve_sandbox",
+                "rationale": "Approve $50k bank-change floor while still holding failed verifications.",
+                "reviewer_id": "approver_david",
+                "review_capacity": 100,
+                "policy_b_config": tuned_cfg,
+            },
+            headers=hdrs,
+        )
+        assert dec_res.status_code == 200
+        dec = dec_res.json()["decision_history"][0]
+        assert dec["policy_b_is_tuned"] is True
+        assert dec["policy_b_config"]["bank_change_min_amount_usd"] == 50_000.0
+        assert "-tuned-" in dec["policy_b_version"]
+
+        # Saving does not activate yet
+        state_before = client.get("/api/policy-lab/state", headers=hdrs).json()
+        assert state_before["active_sandbox_policy"]["active_policy_id"] == POLICY_A_ID
+
+        # Activate tuned decision
+        act = client.post(
+            "/api/policy-lab/activate",
+            json={"decision_id": dec["decision_id"], "actor_id": "approver_david"},
+            headers=hdrs,
+        )
+        assert act.status_code == 200
+        active_pol = act.json()["active_sandbox_policy"]
+        assert active_pol["active_policy_id"] == POLICY_B_ID
+        assert active_pol["is_tuned"] is True
+        assert active_pol["active_policy_version"] == dec["policy_b_version"]
+
+        # Verify tuned rules on live sample payments:
+        # $42.5k not_verified -> ALLOW (below $50k floor)
+        ev_small_nv = client.post(
+            "/api/policy-lab/evaluate-sample",
+            json={"amount_usd": 42_500, "bank_change_verification_status": "not_verified"},
+            headers=hdrs,
+        ).json()
+        assert ev_small_nv["evaluation"]["decision"] == "ALLOW"
+
+        # $60k not_verified -> HOLD (meets $50k floor)
+        ev_large_nv = client.post(
+            "/api/policy-lab/evaluate-sample",
+            json={"amount_usd": 60_000, "bank_change_verification_status": "not_verified"},
+            headers=hdrs,
+        ).json()
+        assert ev_large_nv["evaluation"]["decision"] == "HOLD"
+        assert [r["rule_id"] for r in ev_large_nv["evaluation"]["matched_rules"]] == ["VF-BNK-01"]
+
+        # $20k verification_failed -> HOLD (always_hold_failed_verification=True)
+        ev_small_fail = client.post(
+            "/api/policy-lab/evaluate-sample",
+            json={"amount_usd": 20_000, "bank_change_verification_status": "verification_failed"},
+            headers=hdrs,
+        ).json()
+        assert ev_small_fail["evaluation"]["decision"] == "HOLD"
+
+        # Revert restores Policy A Baseline so $60k not_verified is ALLOWED again
+        rev = client.post(
+            "/api/policy-lab/revert",
+            json={"actor_id": "approver_david", "reason": "Reverting tuned policy"},
+            headers=hdrs,
+        )
+        assert rev.status_code == 200
+        assert rev.json()["active_sandbox_policy"]["active_policy_id"] == POLICY_A_ID
+
+        ev_reverted = client.post(
+            "/api/policy-lab/evaluate-sample",
+            json={"amount_usd": 60_000, "bank_change_verification_status": "not_verified"},
+            headers=hdrs,
+        ).json()
+        assert ev_reverted["evaluation"]["decision"] == "ALLOW"
+    finally:
+        client.post("/api/policy-lab/session/reset", headers=hdrs)

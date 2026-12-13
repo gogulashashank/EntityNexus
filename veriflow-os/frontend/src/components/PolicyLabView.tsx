@@ -18,6 +18,7 @@ import {
 import type {
   PolicyLabCaseComparison,
   PolicyLabReplayResponse,
+  PolicyLabRuleConfig,
   PolicyLabSampleEvalResponse,
   ReviewActor,
 } from "../types";
@@ -27,12 +28,14 @@ interface PolicyLabViewProps {
   selectedCase: PolicyLabCaseComparison | null;
   sampleEval: PolicyLabSampleEvalResponse | null;
   capacityInput: number;
+  policyBConfig: PolicyLabRuleConfig;
   loading: boolean;
   mutating: boolean;
   caseLoading: boolean;
   errorMessage: string | null;
   onDismissError: () => void;
   onChangeCapacity: (nextCapacity: number) => void;
+  onChangePolicyBConfig: (nextCfg: PolicyLabRuleConfig, immediate?: boolean) => void;
   onRunComparison: (capacity: number) => void;
   onInspectPayment: (paymentId: string) => void;
   onCloseCase: () => void;
@@ -43,7 +46,63 @@ interface PolicyLabViewProps {
   ) => Promise<boolean>;
   onActivatePolicyB: (decisionId: string, actorId: string) => Promise<boolean>;
   onRevertPolicyA: (actorId: string) => Promise<boolean>;
-  onEvaluateSample: () => void;
+  onEvaluateSample: (override?: {
+    amount_usd?: number;
+    bank_change_verification_status?: string;
+    supplier_name?: string;
+  }) => void;
+}
+
+const DEFAULT_RULE_CONFIG: PolicyLabRuleConfig = {
+  bank_change_min_amount_usd: 0,
+  always_hold_failed_verification: true,
+  large_payment_threshold_usd: 100_000,
+  ownership_min_intermediaries: 3,
+};
+
+const TUNING_PRESETS: Array<{
+  id: string;
+  label: string;
+  description: string;
+  config: PolicyLabRuleConfig;
+}> = [
+  {
+    id: "strict_bank",
+    label: "Strict Bank-Change ($0 floor)",
+    description: "Default Policy B",
+    config: DEFAULT_RULE_CONFIG,
+  },
+  {
+    id: "fit_100",
+    label: "Fit 100-Review Capacity",
+    description: "$25k bank floor · $125k large cap",
+    config: {
+      bank_change_min_amount_usd: 25_000,
+      always_hold_failed_verification: true,
+      large_payment_threshold_usd: 125_000,
+      ownership_min_intermediaries: 3,
+    },
+  },
+  {
+    id: "tighten_all",
+    label: "Tighten All Controls",
+    description: "$75k large · 2+ intermediaries",
+    config: {
+      bank_change_min_amount_usd: 0,
+      always_hold_failed_verification: true,
+      large_payment_threshold_usd: 75_000,
+      ownership_min_intermediaries: 2,
+    },
+  },
+];
+
+function configsEqual(a: PolicyLabRuleConfig, b: PolicyLabRuleConfig): boolean {
+  return (
+    a.bank_change_min_amount_usd === b.bank_change_min_amount_usd &&
+    a.always_hold_failed_verification === b.always_hold_failed_verification &&
+    a.large_payment_threshold_usd === b.large_payment_threshold_usd &&
+    a.ownership_min_intermediaries === b.ownership_min_intermediaries
+  );
 }
 
 type FilterKey =
@@ -106,12 +165,14 @@ export function PolicyLabView({
   selectedCase,
   sampleEval,
   capacityInput,
+  policyBConfig,
   loading,
   mutating,
   caseLoading,
   errorMessage,
   onDismissError,
   onChangeCapacity,
+  onChangePolicyBConfig,
   onRunComparison,
   onInspectPayment,
   onCloseCase,
@@ -138,10 +199,12 @@ export function PolicyLabView({
       all: changedPayments.length,
       allowed_to_held: changedPayments.filter((c) => c.change_type === "allowed_to_held").length,
       held_to_allowed: changedPayments.filter((c) => c.change_type === "held_to_allowed").length,
-      scripted_high_risk: changedPayments.filter((c) => c.risk_class === "scripted_high_risk")
-        .length,
-      legitimate_newly_held: changedPayments.filter((c) => c.risk_class !== "scripted_high_risk")
-        .length,
+      scripted_high_risk: changedPayments.filter(
+        (c) => c.change_type === "allowed_to_held" && c.risk_class === "scripted_high_risk"
+      ).length,
+      legitimate_newly_held: changedPayments.filter(
+        (c) => c.change_type === "allowed_to_held" && c.risk_class !== "scripted_high_risk"
+      ).length,
       verification_failed: changedPayments.filter(
         (c) => c.bank_change_verification_status === "verification_failed"
       ).length,
@@ -156,9 +219,15 @@ export function PolicyLabView({
     return changedPayments.filter((c) => {
       if (activeFilter === "allowed_to_held" && c.change_type !== "allowed_to_held") return false;
       if (activeFilter === "held_to_allowed" && c.change_type !== "held_to_allowed") return false;
-      if (activeFilter === "scripted_high_risk" && c.risk_class !== "scripted_high_risk")
+      if (
+        activeFilter === "scripted_high_risk" &&
+        (c.change_type !== "allowed_to_held" || c.risk_class !== "scripted_high_risk")
+      )
         return false;
-      if (activeFilter === "legitimate_newly_held" && c.risk_class === "scripted_high_risk")
+      if (
+        activeFilter === "legitimate_newly_held" &&
+        (c.change_type !== "allowed_to_held" || c.risk_class === "scripted_high_risk")
+      )
         return false;
       if (
         activeFilter === "verification_failed" &&
@@ -357,6 +426,194 @@ export function PolicyLabView({
             </p>
           </div>
         </div>
+
+        {/* Live Policy B Rule Tuning Controls */}
+        <div
+          aria-label="Live Policy B rule tuning"
+          className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-indigo-600" />
+                <span className="text-sm font-bold text-slate-900">
+                  Live Rule Tuning (Policy B vs. Fixed Policy A)
+                </span>
+                {!configsEqual(policyBConfig, DEFAULT_RULE_CONFIG) && (
+                  <span className="inline-flex items-center rounded-full bg-indigo-100 border border-indigo-300 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-900">
+                    Tuned Rules Active
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600">
+                Adjust Policy B thresholds to see how many payments move into or out of manual review and whether your team stays within capacity.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {TUNING_PRESETS.map((preset) => {
+                const isActivePreset = configsEqual(policyBConfig, preset.config);
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onChangePolicyBConfig(preset.config, true)}
+                    title={preset.description}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                      isActivePreset
+                        ? "bg-indigo-600 text-white border-indigo-600"
+                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+              {!configsEqual(policyBConfig, DEFAULT_RULE_CONFIG) && (
+                <button
+                  type="button"
+                  onClick={() => onChangePolicyBConfig(DEFAULT_RULE_CONFIG, true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* Control 1 & 2: Bank-Change Floor + Verification Failed Override */}
+            <div className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="tune-bank-floor"
+                  className="text-xs font-semibold text-slate-800"
+                >
+                  Unverified bank-change floor (VF-BNK-01)
+                </label>
+                <span className="font-mono-tabular text-xs font-bold text-indigo-700">
+                  {policyBConfig.bank_change_min_amount_usd === 0
+                    ? "$0 (all)"
+                    : `${formatUsd(policyBConfig.bank_change_min_amount_usd)}+`}
+                </span>
+              </div>
+              <input
+                id="tune-bank-floor"
+                type="range"
+                min={0}
+                max={100_000}
+                step={5_000}
+                value={policyBConfig.bank_change_min_amount_usd}
+                onChange={(e) =>
+                  onChangePolicyBConfig({
+                    ...policyBConfig,
+                    bank_change_min_amount_usd: Number(e.target.value),
+                  })
+                }
+                className="w-full accent-indigo-600 cursor-pointer"
+              />
+              <label className="flex items-start gap-2 text-[11px] text-slate-600 cursor-pointer pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={policyBConfig.always_hold_failed_verification}
+                  onChange={(e) =>
+                    onChangePolicyBConfig(
+                      {
+                        ...policyBConfig,
+                        always_hold_failed_verification: e.target.checked,
+                      },
+                      true
+                    )
+                  }
+                  className="mt-0.5 accent-indigo-600"
+                />
+                <span>
+                  Always hold <code>verification_failed</code> checks even below floor
+                </span>
+              </label>
+            </div>
+
+            {/* Control 3: Large-Payment Threshold */}
+            <div className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="tune-large-threshold"
+                  className="text-xs font-semibold text-slate-800"
+                >
+                  Large payment threshold (VF-BASE-LARGE-01)
+                </label>
+                <span className="font-mono-tabular text-xs font-bold text-indigo-700">
+                  {formatUsd(policyBConfig.large_payment_threshold_usd)}
+                </span>
+              </div>
+              <input
+                id="tune-large-threshold"
+                type="range"
+                min={50_000}
+                max={200_000}
+                step={5_000}
+                value={policyBConfig.large_payment_threshold_usd}
+                onChange={(e) =>
+                  onChangePolicyBConfig({
+                    ...policyBConfig,
+                    large_payment_threshold_usd: Number(e.target.value),
+                  })
+                }
+                className="w-full accent-indigo-600 cursor-pointer"
+              />
+              <p className="text-[11px] text-slate-500">
+                Policy A stays fixed at $100,000. Raising Policy B frees routine large invoices (Held → Allowed).
+              </p>
+            </div>
+
+            {/* Control 4: Ownership Intermediary Depth */}
+            <div className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800">
+                  Ownership shell depth (VF-OWN-01)
+                </span>
+                <span className="font-mono-tabular text-xs font-bold text-indigo-700">
+                  {policyBConfig.ownership_min_intermediaries}+ hops
+                </span>
+              </div>
+              <div
+                className="grid grid-cols-3 gap-1.5"
+                role="group"
+                aria-label="Ownership intermediary depth threshold"
+              >
+                {[2, 3, 4].map((hops) => {
+                  const selected = policyBConfig.ownership_min_intermediaries === hops;
+                  return (
+                    <button
+                      key={hops}
+                      type="button"
+                      onClick={() =>
+                        onChangePolicyBConfig(
+                          {
+                            ...policyBConfig,
+                            ownership_min_intermediaries: hops,
+                          },
+                          true
+                        )
+                      }
+                      className={`px-2 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                        selected
+                          ? "bg-indigo-600 text-white border-indigo-600"
+                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {hops === 3 ? "3 (base)" : `${hops}+ hops`}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Applies to payments $50,000+ when corporate hierarchy has this many intermediary layers.
+              </p>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* Replay Results Summary Grid — Zero Hardcoded Numbers */}
@@ -408,9 +665,29 @@ export function PolicyLabView({
                 {summary.decision_changes.allowed_to_held}
               </div>
             </div>
-            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
-              <div className="text-[11px] font-medium text-slate-600">Held → Allowed</div>
-              <div className="text-2xl font-bold font-mono-tabular text-slate-900">
+            <div
+              className={`rounded-lg border px-3 py-2 ${
+                summary.decision_changes.held_to_allowed > 0
+                  ? "bg-emerald-50 border-emerald-200"
+                  : "bg-slate-50 border-slate-200"
+              }`}
+            >
+              <div
+                className={`text-[11px] font-medium ${
+                  summary.decision_changes.held_to_allowed > 0
+                    ? "text-emerald-900"
+                    : "text-slate-600"
+                }`}
+              >
+                Held → Allowed
+              </div>
+              <div
+                className={`text-2xl font-bold font-mono-tabular ${
+                  summary.decision_changes.held_to_allowed > 0
+                    ? "text-emerald-950"
+                    : "text-slate-900"
+                }`}
+              >
                 {summary.decision_changes.held_to_allowed}
               </div>
             </div>
@@ -439,16 +716,40 @@ export function PolicyLabView({
                 {summary.scripted_high_risk.still_allowed_both}
               </span>
             </div>
+            {(summary.scripted_high_risk.newly_released_by_policy_b ?? 0) > 0 && (
+              <div className="flex items-center justify-between">
+                <span className="text-red-700 text-xs font-medium">
+                  Scripted high-risk newly released
+                </span>
+                <span className="font-bold font-mono-tabular text-red-700">
+                  {summary.scripted_high_risk.newly_released_by_policy_b}
+                </span>
+              </div>
+            )}
             <div className="flex items-center justify-between pt-1 border-t border-slate-100">
               <span className="text-slate-600 text-xs">Legitimate payments newly held</span>
               <span className="font-bold font-mono-tabular text-slate-900">
                 {summary.legitimate_newly_held.total}{" "}
                 <span className="text-[11px] font-normal text-slate-500">
                   ({summary.legitimate_newly_held.not_verified} not verified ·{" "}
-                  {summary.legitimate_newly_held.verification_failed} failed)
+                  {summary.legitimate_newly_held.verification_failed} failed
+                  {(summary.legitimate_newly_held.other_rules ?? 0) > 0
+                    ? ` · ${summary.legitimate_newly_held.other_rules} threshold`
+                    : ""}
+                  )
                 </span>
               </span>
             </div>
+            {(summary.legitimate_newly_allowed ?? 0) > 0 && (
+              <div className="flex items-center justify-between">
+                <span className="text-emerald-700 text-xs font-medium">
+                  Legitimate freed from review
+                </span>
+                <span className="font-bold font-mono-tabular text-emerald-700">
+                  {summary.legitimate_newly_allowed}
+                </span>
+              </div>
+            )}
           </div>
           <p className="text-[11px] text-slate-500">
             Independently verified changes allowed cleanly under both:{" "}
@@ -791,12 +1092,34 @@ export function PolicyLabView({
                         </span>
                       </td>
                       <td className="py-3 px-4 text-xs font-semibold">
-                        <span className="text-emerald-700">{row.policy_a_decision}</span>{" "}
+                        <span
+                          className={
+                            row.policy_a_decision === "ALLOW"
+                              ? "text-emerald-700"
+                              : "text-amber-800"
+                          }
+                        >
+                          {row.policy_a_decision}
+                        </span>{" "}
                         <span className="text-slate-400">→</span>{" "}
-                        <span className="text-amber-800">{row.policy_b_decision}</span>
+                        <span
+                          className={
+                            row.policy_b_decision === "ALLOW"
+                              ? "text-emerald-700"
+                              : "text-amber-800"
+                          }
+                        >
+                          {row.policy_b_decision}
+                        </span>
                       </td>
                       <td className="py-3 px-4 font-mono text-xs text-slate-700">
-                        {row.policy_b_rules.join(", ")}
+                        {row.change_type === "held_to_allowed" ? (
+                          <span className="text-emerald-700 font-sans font-medium">
+                            Cleared (was {row.policy_a_rules.join(", ")})
+                          </span>
+                        ) : (
+                          row.policy_b_rules.join(", ")
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right">
                         <button
@@ -1018,14 +1341,44 @@ export function PolicyLabView({
               <div className="text-xs font-bold text-slate-800">
                 Verify Active Sandbox Policy on a Sample Payment
               </div>
-              <button
-                type="button"
-                disabled={mutating}
-                onClick={onEvaluateSample}
-                className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
-              >
-                Test unverified bank change ($42,500)
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={mutating}
+                  onClick={() =>
+                    onEvaluateSample({
+                      amount_usd: 20_000,
+                      bank_change_verification_status: "not_verified",
+                      supplier_name: "Harborline Logistics Ltd",
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                >
+                  $20k Unverified
+                </button>
+                <button
+                  type="button"
+                  disabled={mutating}
+                  onClick={() => onEvaluateSample()}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+                >
+                  $42.5k Unverified
+                </button>
+                <button
+                  type="button"
+                  disabled={mutating}
+                  onClick={() =>
+                    onEvaluateSample({
+                      amount_usd: 20_000,
+                      bank_change_verification_status: "verification_failed",
+                      supplier_name: "Calder Packaging Inc",
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                >
+                  $20k Verif. Failed
+                </button>
+              </div>
             </div>
 
             {sampleEval && (
@@ -1116,6 +1469,27 @@ export function PolicyLabView({
                       Held: A={d.comparison_counts.policy_a_held}, B={d.comparison_counts.policy_b_held}
                     </span>
                   </div>
+                  {d.policy_b_is_tuned && d.policy_b_config && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
+                        Bank floor:{" "}
+                        {d.policy_b_config.bank_change_min_amount_usd === 0
+                          ? "$0"
+                          : formatUsd(d.policy_b_config.bank_change_min_amount_usd)}
+                      </span>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
+                        {d.policy_b_config.always_hold_failed_verification
+                          ? "Verif. failed: always hold"
+                          : "Verif. failed: follows floor"}
+                      </span>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
+                        Large cap: {formatUsd(d.policy_b_config.large_payment_threshold_usd)}
+                      </span>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
+                        Shell depth: {d.policy_b_config.ownership_min_intermediaries}+ hops
+                      </span>
+                    </div>
+                  )}
                 </li>
               );
             })}

@@ -32,11 +32,108 @@ LARGE_PAYMENT_THRESHOLD_USD = 100_000.0
 OWNERSHIP_HOLD_THRESHOLD_USD = 50_000.0
 OWNERSHIP_HOLD_INTERMEDIARIES = 3
 
+DEFAULT_POLICY_B_CONFIG: dict[str, object] = {
+    "bank_change_min_amount_usd": 0.0,
+    "always_hold_failed_verification": True,
+    "large_payment_threshold_usd": LARGE_PAYMENT_THRESHOLD_USD,
+    "ownership_min_intermediaries": OWNERSHIP_HOLD_INTERMEDIARIES,
+}
+
 VALID_DECISION_OUTCOMES: dict[str, str] = {
     "approve_sandbox": "Approve for sandbox use",
     "request_revision": "Request revision",
     "keep_baseline": "Keep the baseline",
 }
+
+
+def normalize_policy_b_config(config: dict | None = None) -> dict[str, object]:
+    """Validate and normalize tunable thresholds for Policy B."""
+    raw = dict(DEFAULT_POLICY_B_CONFIG)
+    if config:
+        for key in DEFAULT_POLICY_B_CONFIG:
+            if key in config and config[key] is not None:
+                raw[key] = config[key]
+
+    try:
+        bank_min = float(raw["bank_change_min_amount_usd"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("bank_change_min_amount_usd must be a numeric dollar value.") from exc
+    if bank_min < 0.0 or bank_min > 250_000.0:
+        raise ValueError("bank_change_min_amount_usd must be between $0 and $250,000.")
+
+    raw_failed = raw["always_hold_failed_verification"]
+    if isinstance(raw_failed, bool):
+        always_hold_failed = raw_failed
+    elif isinstance(raw_failed, str) and raw_failed.strip().lower() in {"true", "false", "1", "0"}:
+        always_hold_failed = raw_failed.strip().lower() in {"true", "1"}
+    elif isinstance(raw_failed, (int, float)) and raw_failed in (0, 1):
+        always_hold_failed = bool(raw_failed)
+    else:
+        raise ValueError("always_hold_failed_verification must be a boolean.")
+
+    try:
+        large_min = float(raw["large_payment_threshold_usd"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("large_payment_threshold_usd must be a numeric dollar value.") from exc
+    if large_min < 25_000.0 or large_min > 250_000.0:
+        raise ValueError("large_payment_threshold_usd must be between $25,000 and $250,000.")
+
+    try:
+        min_interm = int(raw["ownership_min_intermediaries"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("ownership_min_intermediaries must be an integer.") from exc
+    if min_interm < 2 or min_interm > 4:
+        raise ValueError("ownership_min_intermediaries must be between 2 and 4.")
+
+    return {
+        "bank_change_min_amount_usd": round(bank_min, 2),
+        "always_hold_failed_verification": always_hold_failed,
+        "large_payment_threshold_usd": round(large_min, 2),
+        "ownership_min_intermediaries": min_interm,
+    }
+
+
+def policy_b_descriptor(config: dict | None = None) -> dict:
+    """Return dynamic Policy B version, name, and plain-English rule summary for config."""
+    cfg = normalize_policy_b_config(config)
+    is_tuned = cfg != DEFAULT_POLICY_B_CONFIG
+    if is_tuned:
+        cfg_hash = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode("utf-8")).hexdigest()[:6]
+        version = f"{POLICY_B_VERSION}-tuned-{cfg_hash}"
+        name = "Policy B — Proposed (Tuned Rules)"
+    else:
+        version = POLICY_B_VERSION
+        name = POLICY_B_NAME
+
+    bank_min = float(cfg["bank_change_min_amount_usd"])
+    large_min = float(cfg["large_payment_threshold_usd"])
+    min_interm = int(cfg["ownership_min_intermediaries"])
+    always_failed = bool(cfg["always_hold_failed_verification"])
+
+    if bank_min <= 0.0:
+        bank_clause = "all payments where destination account changed and verification is 'not_verified' or 'verification_failed'"
+    elif always_failed:
+        bank_clause = (
+            f"unverified bank changes >= ${bank_min:,.0f} plus all 'verification_failed' changes regardless of amount"
+        )
+    else:
+        bank_clause = (
+            f"unverified or 'verification_failed' bank changes >= ${bank_min:,.0f}"
+        )
+
+    summary = (
+        f"Holds simulated payments >= ${large_min:,.0f} (VF-BASE-LARGE-01), ownership chains >= $50,000 with "
+        f"{min_interm}+ intermediaries (VF-OWN-01), screening hits/failures (VF-SCR-01 / VF-INC-01), and "
+        f"VF-BNK-01: {bank_clause}."
+    )
+    return {
+        "policy_id": POLICY_B_ID,
+        "policy_name": name,
+        "policy_version": version,
+        "is_tuned": is_tuned,
+        "config": cfg,
+        "summary": summary,
+    }
 
 POLICY_CATALOG: dict[str, dict] = {
     POLICY_A_ID: {
@@ -403,7 +500,11 @@ def generate_supplier_payment_batch() -> list[dict]:
     ]
 
 
-def evaluate_payment(payment_input: dict, policy_id: str) -> dict:
+def evaluate_payment(
+    payment_input: dict,
+    policy_id: str,
+    policy_b_config: dict | None = None,
+) -> dict:
     """Single shared deterministic evaluator used for both 1,000-payment replay and case drill-down.
 
     IMPORTANT: Reads ONLY fields from ``payment_input``; synthetic ``eval_label`` tags are never inspected here.
@@ -411,7 +512,21 @@ def evaluate_payment(payment_input: dict, policy_id: str) -> dict:
     if policy_id not in POLICY_CATALOG:
         raise ValueError(f"Unknown policy_id '{policy_id}'.")
 
-    policy_meta = POLICY_CATALOG[policy_id]
+    if policy_id == POLICY_B_ID:
+        policy_meta = policy_b_descriptor(policy_b_config)
+        cfg = policy_meta["config"]
+        large_threshold = float(cfg["large_payment_threshold_usd"])
+        min_intermediaries = int(cfg["ownership_min_intermediaries"])
+        bank_min_amount = float(cfg["bank_change_min_amount_usd"])
+        always_hold_failed = bool(cfg["always_hold_failed_verification"])
+    else:
+        policy_meta = POLICY_CATALOG[policy_id]
+        cfg = dict(DEFAULT_POLICY_B_CONFIG)
+        large_threshold = LARGE_PAYMENT_THRESHOLD_USD
+        min_intermediaries = OWNERSHIP_HOLD_INTERMEDIARIES
+        bank_min_amount = 0.0
+        always_hold_failed = True
+
     amount = float(payment_input["amount_usd"])
     intermediary_count = int(payment_input.get("intermediary_count") or 0)
     screening_status = str(payment_input.get("screening_status") or "no_match")
@@ -422,16 +537,21 @@ def evaluate_payment(payment_input: dict, policy_id: str) -> dict:
     evidence_used: list[dict] = []
     next_actions: list[str] = []
 
-    # 1. Baseline large-payment threshold (demo threshold for batch evaluation)
-    if amount >= LARGE_PAYMENT_THRESHOLD_USD:
+    # 1. Baseline / tuned large-payment threshold
+    if amount >= large_threshold:
+        threshold_label = (
+            "tuned manual-review threshold"
+            if policy_id == POLICY_B_ID and large_threshold != LARGE_PAYMENT_THRESHOLD_USD
+            else "baseline manual-review demo threshold"
+        )
         matched_rules.append(
             {
                 "rule_id": "VF-BASE-LARGE-01",
-                "title": "Large Supplier Payment Threshold (Demo Baseline)",
+                "title": "Large Supplier Payment Threshold (Demo Control)",
                 "policy_version": policy_meta["policy_version"],
                 "reason": (
-                    f"Payment of ${amount:,.2f} meets or exceeds the ${LARGE_PAYMENT_THRESHOLD_USD:,.0f} "
-                    f"baseline manual-review demo threshold."
+                    f"Payment of ${amount:,.2f} meets or exceeds the ${large_threshold:,.0f} "
+                    f"{threshold_label}."
                 ),
             }
         )
@@ -444,11 +564,11 @@ def evaluate_payment(payment_input: dict, policy_id: str) -> dict:
             }
         )
         next_actions.append(
-            "Verify invoice backup and confirm executive approval for >= $100,000 disbursement."
+            f"Verify invoice backup and confirm executive approval for >= ${large_threshold:,.0f} disbursement."
         )
 
     # 2. Multi-layer intermediary ownership rule VF-OWN-01
-    if amount >= OWNERSHIP_HOLD_THRESHOLD_USD and intermediary_count >= OWNERSHIP_HOLD_INTERMEDIARIES:
+    if amount >= OWNERSHIP_HOLD_THRESHOLD_USD and intermediary_count >= min_intermediaries:
         matched_rules.append(
             {
                 "rule_id": "VF-OWN-01",
@@ -456,7 +576,7 @@ def evaluate_payment(payment_input: dict, policy_id: str) -> dict:
                 "policy_version": policy_meta["policy_version"],
                 "reason": (
                     f"Payment of ${amount:,.2f} is >= $50,000 and ownership record shows "
-                    f"{intermediary_count} intermediary companies."
+                    f"{intermediary_count} intermediary companies (threshold: {min_intermediaries}+)."
                 ),
             }
         )
@@ -540,7 +660,14 @@ def evaluate_payment(payment_input: dict, policy_id: str) -> dict:
             }
         )
 
+        should_hold_bank_change = False
         if policy_id == POLICY_B_ID and bank_ver_status != "verified":
+            if bank_ver_status == "verification_failed":
+                should_hold_bank_change = always_hold_failed or amount >= bank_min_amount
+            else:
+                should_hold_bank_change = amount >= bank_min_amount
+
+        if should_hold_bank_change:
             if bank_ver_status == "verification_failed":
                 rule_reason = (
                     "Policy B rule VF-BNK-01 held this payment because the supplier destination account "
@@ -552,9 +679,14 @@ def evaluate_payment(payment_input: dict, policy_id: str) -> dict:
                     "the automated verification check errored or mismatched."
                 )
             else:
+                floor_note = (
+                    f" and meets the ${bank_min_amount:,.0f} bank-change floor"
+                    if bank_min_amount > 0
+                    else ""
+                )
                 rule_reason = (
-                    "Policy B rule VF-BNK-01 held this payment because the supplier destination account "
-                    "changed and independent verification has NOT YET RUN ('not_verified')."
+                    f"Policy B rule VF-BNK-01 held this payment because the supplier destination account "
+                    f"changed{floor_note} and independent verification has NOT YET RUN ('not_verified')."
                 )
                 ver_next = (
                     "Not verified yet: complete an out-of-band callback or confirm a signed bank "
@@ -590,6 +722,17 @@ def evaluate_payment(payment_input: dict, policy_id: str) -> dict:
             reason_text = (
                 f"Destination account changed, and independent verification status is 'verified'. "
                 f"No baseline thresholds triggered under {policy_meta['policy_version']}."
+            )
+        elif (
+            bank_changed
+            and policy_id == POLICY_B_ID
+            and bank_ver_status != "verified"
+            and amount < bank_min_amount
+        ):
+            reason_text = (
+                f"Destination account changed ('{bank_ver_status}'), but amount (${amount:,.2f}) is below "
+                f"Policy B's configured ${bank_min_amount:,.0f} bank-change hold floor "
+                f"({policy_meta['policy_version']})."
             )
         else:
             reason_text = (
@@ -675,6 +818,8 @@ def _load_active_sandbox_row(conn: DBConnection, session_id: str) -> dict:
             "active_policy_id": meta["policy_id"],
             "active_policy_name": meta["policy_name"],
             "active_policy_version": meta["policy_version"],
+            "active_policy_b_config": dict(DEFAULT_POLICY_B_CONFIG),
+            "is_tuned": False,
             "status_label": "Active in sandbox (default baseline)",
             "activated_by_decision_id": None,
             "previous_policy_id": None,
@@ -685,18 +830,37 @@ def _load_active_sandbox_row(conn: DBConnection, session_id: str) -> dict:
             "note": "Subsequent sample evaluations in this sandbox session run Policy A — Baseline.",
         }
     active_id = row["active_policy_id"]
-    meta = POLICY_CATALOG.get(active_id, POLICY_CATALOG[POLICY_A_ID])
+    activated_dec_id = row["activated_by_decision_id"]
+    active_cfg = dict(DEFAULT_POLICY_B_CONFIG)
+    if active_id == POLICY_B_ID and activated_dec_id:
+        dec_row = conn.fetchone(
+            "SELECT summary_json FROM policy_decisions WHERE decision_id = ? AND session_id = ?",
+            (activated_dec_id, session_id),
+        )
+        if dec_row is not None:
+            parsed_summary = json.loads(dec_row["summary_json"])
+            active_cfg = normalize_policy_b_config(parsed_summary.get("policy_b_config"))
+
+    if active_id == POLICY_B_ID:
+        meta = policy_b_descriptor(active_cfg)
+        is_tuned = bool(meta["is_tuned"])
+    else:
+        meta = POLICY_CATALOG[POLICY_A_ID]
+        is_tuned = False
+
     return {
         "session_id": session_id,
         "active_policy_id": active_id,
         "active_policy_name": meta["policy_name"],
         "active_policy_version": row["active_policy_version"],
+        "active_policy_b_config": active_cfg,
+        "is_tuned": is_tuned,
         "status_label": (
             "Active in sandbox"
             if active_id == POLICY_B_ID
             else "Active in sandbox (baseline restored)"
         ),
-        "activated_by_decision_id": row["activated_by_decision_id"],
+        "activated_by_decision_id": activated_dec_id,
         "previous_policy_id": row["previous_policy_id"],
         "previous_policy_version": row["previous_policy_version"],
         "can_revert": bool(
@@ -722,6 +886,8 @@ def _load_decisions_list(conn: DBConnection, session_id: str) -> list[dict]:
     )
     out: list[dict] = []
     for r in rows:
+        parsed_summary = json.loads(r["summary_json"])
+        cfg = normalize_policy_b_config(parsed_summary.get("policy_b_config"))
         out.append(
             {
                 "decision_id": r["decision_id"],
@@ -729,13 +895,15 @@ def _load_decisions_list(conn: DBConnection, session_id: str) -> list[dict]:
                 "dataset_version": r["dataset_version"],
                 "policy_a_version": r["policy_a_version"],
                 "policy_b_version": r["policy_b_version"],
+                "policy_b_config": cfg,
+                "policy_b_is_tuned": cfg != DEFAULT_POLICY_B_CONFIG,
                 "outcome": r["outcome"],
                 "outcome_label": r["outcome_label"],
                 "rationale": r["rationale"],
                 "reviewer_id": r["reviewer_id"],
                 "reviewer_name": r["reviewer_name"],
                 "review_capacity": int(r["review_capacity"]),
-                "comparison_counts": json.loads(r["summary_json"]),
+                "comparison_counts": parsed_summary,
                 "created_at": r["created_at"],
             }
         )
@@ -763,12 +931,18 @@ def _compute_capacity_metrics(held_count: int, capacity: int) -> dict:
 def run_policy_comparison(
     session_id: str,
     review_capacity: int = DEFAULT_REVIEW_CAPACITY,
+    policy_b_config: dict | None = None,
     db_path: Path = POLICY_LAB_DB_PATH,
 ) -> dict:
-    """Replay all 1,000 synthetic supplier payments under Policy A and Policy B."""
+    """Replay all 1,000 synthetic supplier payments under Policy A and (optionally tuned) Policy B."""
     cap = int(review_capacity)
     if cap < 1 or cap > 10_000:
         raise ValueError("Review capacity must be between 1 and 10,000 reviews per batch.")
+
+    policy_b_desc = policy_b_descriptor(policy_b_config)
+    cfg = policy_b_desc["config"]
+    policy_b_version = policy_b_desc["policy_version"]
+    policy_b_name = policy_b_desc["policy_name"]
 
     batch = generate_supplier_payment_batch()
     total = len(batch)
@@ -783,11 +957,14 @@ def run_policy_comparison(
     high_risk_total = 0
     high_risk_already_held = 0
     high_risk_newly_held = 0
+    high_risk_newly_released = 0
     high_risk_still_allowed = 0
 
     legitimate_newly_held = 0
     legitimate_newly_held_not_verified = 0
     legitimate_newly_held_failed = 0
+    legitimate_newly_held_other = 0
+    legitimate_newly_allowed = 0
 
     verified_changes_total = 0
     verified_changes_allowed_both = 0
@@ -801,7 +978,7 @@ def run_policy_comparison(
         inp = row["payment_input"]
         lbl = row["eval_label"]
         res_a = evaluate_payment(inp, POLICY_A_ID)
-        res_b = evaluate_payment(inp, POLICY_B_ID)
+        res_b = evaluate_payment(inp, POLICY_B_ID, policy_b_config=cfg)
 
         dec_a = res_a["decision"]
         dec_b = res_b["decision"]
@@ -835,6 +1012,8 @@ def run_policy_comparison(
                 high_risk_already_held += 1
             elif change_type == "allowed_to_held":
                 high_risk_newly_held += 1
+            elif change_type == "held_to_allowed":
+                high_risk_newly_released += 1
             elif dec_a == "ALLOW" and dec_b == "ALLOW":
                 high_risk_still_allowed += 1
                 if len(reference_still_allowed_hr_rows) < 3:
@@ -857,8 +1036,12 @@ def run_policy_comparison(
                 legitimate_newly_held += 1
                 if inp["bank_change_verification_status"] == "verification_failed":
                     legitimate_newly_held_failed += 1
-                else:
+                elif inp["bank_change_verification_status"] == "not_verified":
                     legitimate_newly_held_not_verified += 1
+                else:
+                    legitimate_newly_held_other += 1
+            elif change_type == "held_to_allowed":
+                legitimate_newly_allowed += 1
 
         if inp["bank_details_changed"] and inp["bank_change_verification_status"] == "verified":
             verified_changes_total += 1
@@ -921,8 +1104,8 @@ def run_policy_comparison(
         },
         "policy_b": {
             "policy_id": POLICY_B_ID,
-            "policy_name": POLICY_B_NAME,
-            "policy_version": POLICY_B_VERSION,
+            "policy_name": policy_b_name,
+            "policy_version": policy_b_version,
             "held_count": b_held,
             "held_share_pct": round((b_held / total) * 100.0, 1),
             "allowed_count": b_allowed,
@@ -938,13 +1121,16 @@ def run_policy_comparison(
             "total": high_risk_total,
             "already_held_baseline": high_risk_already_held,
             "newly_held_by_policy_b": high_risk_newly_held,
+            "newly_released_by_policy_b": high_risk_newly_released,
             "still_allowed_both": high_risk_still_allowed,
         },
         "legitimate_newly_held": {
             "total": legitimate_newly_held,
             "not_verified": legitimate_newly_held_not_verified,
             "verification_failed": legitimate_newly_held_failed,
+            "other_rules": legitimate_newly_held_other,
         },
+        "legitimate_newly_allowed": legitimate_newly_allowed,
         "verified_bank_changes": {
             "total": verified_changes_total,
             "allowed_both": verified_changes_allowed_both,
@@ -965,7 +1151,8 @@ def run_policy_comparison(
             {
                 "dataset_version": DATASET_VERSION,
                 "policy_a": POLICY_A_VERSION,
-                "policy_b": POLICY_B_VERSION,
+                "policy_b": policy_b_version,
+                "policy_b_config": cfg,
                 "changed_ids": [c["payment_id"] for c in changed_payments],
             },
             sort_keys=True,
@@ -974,12 +1161,24 @@ def run_policy_comparison(
 
     lab_state = get_policy_lab_state(session_id, db_path=db_path)
 
+    policies_view = {
+        POLICY_A_ID: POLICY_CATALOG[POLICY_A_ID],
+        POLICY_B_ID: {
+            "policy_id": policy_b_desc["policy_id"],
+            "policy_name": policy_b_desc["policy_name"],
+            "policy_version": policy_b_desc["policy_version"],
+            "summary": policy_b_desc["summary"],
+        },
+    }
+
     return {
         "dataset_version": DATASET_VERSION,
         "dataset_seed": DATASET_SEED,
         "synthetic_notice": SYNTHETIC_NOTICE,
         "replay_digest_sha256": digest,
-        "policies": POLICY_CATALOG,
+        "policy_b_config": cfg,
+        "policy_b_is_tuned": bool(policy_b_desc["is_tuned"]),
+        "policies": policies_view,
         "summary": summary,
         "changed_payments": changed_payments,
         "reference_samples": {
@@ -990,8 +1189,11 @@ def run_policy_comparison(
     }
 
 
-def get_payment_case_comparison(payment_id: str) -> dict:
-    """Explain one batch payment side-by-side under Policy A and Policy B using the exact shared evaluator."""
+def get_payment_case_comparison(
+    payment_id: str,
+    policy_b_config: dict | None = None,
+) -> dict:
+    """Explain one batch payment side-by-side under Policy A and (optionally tuned) Policy B."""
     batch = generate_supplier_payment_batch()
     match = next(
         (r for r in batch if r["payment_input"]["payment_id"] == payment_id),
@@ -1000,9 +1202,12 @@ def get_payment_case_comparison(payment_id: str) -> dict:
     if match is None:
         raise KeyError(f"Payment '{payment_id}' not found in dataset {DATASET_VERSION}.")
 
+    desc_b = policy_b_descriptor(policy_b_config)
+    cfg = desc_b["config"]
+
     inp = match["payment_input"]
     res_a = evaluate_payment(inp, POLICY_A_ID)
-    res_b = evaluate_payment(inp, POLICY_B_ID)
+    res_b = evaluate_payment(inp, POLICY_B_ID, policy_b_config=cfg)
 
     if res_a["decision"] == "ALLOW" and res_b["decision"] == "HOLD":
         change_summary = "Allowed under Policy A → Held under Policy B"
@@ -1014,6 +1219,8 @@ def get_payment_case_comparison(payment_id: str) -> dict:
     return {
         "dataset_version": DATASET_VERSION,
         "synthetic_notice": SYNTHETIC_NOTICE,
+        "policy_b_config": cfg,
+        "policy_b_is_tuned": bool(desc_b["is_tuned"]),
         "payment": inp,
         "policy_a_result": res_a,
         "policy_b_result": res_b,
@@ -1063,9 +1270,10 @@ def record_policy_decision(
     rationale: str,
     reviewer_id: str = "approver_david",
     review_capacity: int = DEFAULT_REVIEW_CAPACITY,
+    policy_b_config: dict | None = None,
     db_path: Path = POLICY_LAB_DB_PATH,
 ) -> dict:
-    """Persist a policy decision without automatically activating Policy B."""
+    """Persist a policy decision (including any tuned Policy B config) without auto-activating."""
     normalized_outcome = (outcome or "").strip().lower()
     if normalized_outcome not in VALID_DECISION_OUTCOMES:
         raise ValueError(
@@ -1078,8 +1286,15 @@ def record_policy_decision(
         raise ValueError(f"Unknown simulated reviewer '{reviewer_id}'.")
 
     # Compute exact replay metrics from the deterministic evaluator at decision time
-    replay = run_policy_comparison(session_id, review_capacity=review_capacity, db_path=db_path)
+    replay = run_policy_comparison(
+        session_id,
+        review_capacity=review_capacity,
+        policy_b_config=policy_b_config,
+        db_path=db_path,
+    )
     summary = replay["summary"]
+    cfg = replay["policy_b_config"]
+    policy_b_version = summary["policy_b"]["policy_version"]
     comparison_counts = {
         "batch_size": summary["batch_size"],
         "policy_a_held": summary["policy_a"]["held_count"],
@@ -1087,9 +1302,12 @@ def record_policy_decision(
         "allowed_to_held": summary["decision_changes"]["allowed_to_held"],
         "held_to_allowed": summary["decision_changes"]["held_to_allowed"],
         "scripted_high_risk_newly_held": summary["scripted_high_risk"]["newly_held_by_policy_b"],
+        "scripted_high_risk_newly_released": summary["scripted_high_risk"]["newly_released_by_policy_b"],
         "scripted_high_risk_still_allowed": summary["scripted_high_risk"]["still_allowed_both"],
         "legitimate_newly_held": summary["legitimate_newly_held"]["total"],
+        "legitimate_newly_allowed": summary["legitimate_newly_allowed"],
         "policy_b_capacity_status": summary["workload"]["policy_b"]["status_label"],
+        "policy_b_config": cfg,
     }
 
     actor = SIMULATED_ACTORS[reviewer_id]
@@ -1113,7 +1331,7 @@ def record_policy_decision(
                     session_id,
                     DATASET_VERSION,
                     POLICY_A_VERSION,
-                    POLICY_B_VERSION,
+                    policy_b_version,
                     normalized_outcome,
                     VALID_DECISION_OUTCOMES[normalized_outcome],
                     cleaned_rationale,
@@ -1140,7 +1358,7 @@ def activate_sandbox_policy(
     actor_id: str = "approver_david",
     db_path: Path = POLICY_LAB_DB_PATH,
 ) -> dict:
-    """Explicitly activate Policy B in sandbox after a recorded 'approve_sandbox' decision."""
+    """Explicitly activate Policy B (and its saved tuned config) in sandbox after 'approve_sandbox'."""
     if actor_id not in SIMULATED_ACTORS:
         raise ValueError(f"Unknown simulated actor '{actor_id}'.")
 
@@ -1162,6 +1380,10 @@ def activate_sandbox_policy(
                     "Only a saved 'Approve for sandbox use' decision can activate Policy B in the sandbox."
                 )
 
+            parsed_summary = json.loads(dec["summary_json"])
+            dec_cfg = normalize_policy_b_config(parsed_summary.get("policy_b_config"))
+            target = policy_b_descriptor(dec_cfg)
+
             current = _load_active_sandbox_row(conn, session_id)
             prev_id = current["active_policy_id"]
             prev_ver = current["active_policy_version"]
@@ -1169,7 +1391,6 @@ def activate_sandbox_policy(
                 prev_id = POLICY_A_ID
                 prev_ver = POLICY_A_VERSION
 
-            target = POLICY_CATALOG[POLICY_B_ID]
             conn.execute(
                 """
                 INSERT INTO sandbox_policy_state (
@@ -1333,7 +1554,11 @@ def evaluate_with_active_sandbox_policy(
 
     state = get_policy_lab_state(session_id, db_path=db_path)
     active_policy = state["active_sandbox_policy"]
-    evaluation = evaluate_payment(sample, active_policy["active_policy_id"])
+    evaluation = evaluate_payment(
+        sample,
+        active_policy["active_policy_id"],
+        policy_b_config=active_policy.get("active_policy_b_config"),
+    )
     return {
         "synthetic_notice": SYNTHETIC_NOTICE,
         "active_sandbox_policy": active_policy,

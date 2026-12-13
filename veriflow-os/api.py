@@ -31,7 +31,10 @@ from src.policy_gate import (
     run_adversarial_eval_suite,
 )
 from src.policy_lab import (
+    DEFAULT_POLICY_B_CONFIG,
     DEFAULT_REVIEW_CAPACITY,
+    LARGE_PAYMENT_THRESHOLD_USD,
+    OWNERSHIP_HOLD_INTERMEDIARIES,
     POLICY_LAB_DB_PATH,
     activate_sandbox_policy,
     evaluate_with_active_sandbox_policy,
@@ -152,6 +155,7 @@ class PolicyDecisionRequest(BaseModel):
     rationale: str = ""
     reviewer_id: str = "approver_david"
     review_capacity: int = DEFAULT_REVIEW_CAPACITY
+    policy_b_config: dict | None = None
 
 
 class PolicyActivateRequest(BaseModel):
@@ -755,21 +759,53 @@ def api_review_reset_session(x_veriflow_session: str | None = Header(default=Non
 @app.get("/api/policy-lab/replay")
 def api_policy_lab_replay(
     capacity: int = DEFAULT_REVIEW_CAPACITY,
+    bank_change_min_amount_usd: float = float(DEFAULT_POLICY_B_CONFIG["bank_change_min_amount_usd"]),
+    always_hold_failed_verification: bool = bool(
+        DEFAULT_POLICY_B_CONFIG["always_hold_failed_verification"]
+    ),
+    large_payment_threshold_usd: float = LARGE_PAYMENT_THRESHOLD_USD,
+    ownership_min_intermediaries: int = OWNERSHIP_HOLD_INTERMEDIARIES,
     x_veriflow_session: str | None = Header(default=None),
 ) -> dict:
     sid = _resolve_session_id(x_veriflow_session)
+    policy_b_config = {
+        "bank_change_min_amount_usd": bank_change_min_amount_usd,
+        "always_hold_failed_verification": always_hold_failed_verification,
+        "large_payment_threshold_usd": large_payment_threshold_usd,
+        "ownership_min_intermediaries": ownership_min_intermediaries,
+    }
     try:
-        return run_policy_comparison(sid, review_capacity=capacity)
+        return run_policy_comparison(
+            sid,
+            review_capacity=capacity,
+            policy_b_config=policy_b_config,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/policy-lab/payments/{payment_id}")
-def api_policy_lab_payment_detail(payment_id: str) -> dict:
+def api_policy_lab_payment_detail(
+    payment_id: str,
+    bank_change_min_amount_usd: float = float(DEFAULT_POLICY_B_CONFIG["bank_change_min_amount_usd"]),
+    always_hold_failed_verification: bool = bool(
+        DEFAULT_POLICY_B_CONFIG["always_hold_failed_verification"]
+    ),
+    large_payment_threshold_usd: float = LARGE_PAYMENT_THRESHOLD_USD,
+    ownership_min_intermediaries: int = OWNERSHIP_HOLD_INTERMEDIARIES,
+) -> dict:
+    policy_b_config = {
+        "bank_change_min_amount_usd": bank_change_min_amount_usd,
+        "always_hold_failed_verification": always_hold_failed_verification,
+        "large_payment_threshold_usd": large_payment_threshold_usd,
+        "ownership_min_intermediaries": ownership_min_intermediaries,
+    }
     try:
-        return get_payment_case_comparison(payment_id)
+        return get_payment_case_comparison(payment_id, policy_b_config=policy_b_config)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/policy-lab/state")
@@ -791,6 +827,7 @@ def api_policy_lab_record_decision(
             rationale=req.rationale,
             reviewer_id=req.reviewer_id,
             review_capacity=req.review_capacity,
+            policy_b_config=req.policy_b_config,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
