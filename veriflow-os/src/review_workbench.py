@@ -1048,10 +1048,12 @@ def create_review_case(
     db_path: Path = REVIEW_DB_PATH,
 ) -> dict:
     """Create and persist a new simulated payment review case scoped to session_id."""
-    if scenario_id not in SCENARIO_DEFINITIONS:
+    if scenario_id == "custom":
+        cfg = SCENARIO_DEFINITIONS["flagship_75k"]
+    elif scenario_id not in SCENARIO_DEFINITIONS:
         raise ValueError(f"Unknown scenario_id '{scenario_id}'. Valid: {list(SCENARIO_DEFINITIONS)}")
-
-    cfg = SCENARIO_DEFINITIONS[scenario_id]
+    else:
+        cfg = SCENARIO_DEFINITIONS[scenario_id]
     payment = dict(cfg["payment"])
     simulate_shock = bool(cfg["simulate_shock"])
     simulate_timeout = bool(cfg["simulate_ownership_timeout"])
@@ -1082,6 +1084,19 @@ def create_review_case(
         if simulate_timeout
         else _extract_ownership_evidence(payment["recipient_id"], version=1)
     )
+    if (
+        overrides
+        and overrides.get("intermediary_count") is not None
+        and not simulate_timeout
+    ):
+        ownership = _build_synthetic_ownership_evidence(
+            recipient_id=payment["recipient_id"],
+            recipient_name=ownership["recipient_meta"]["legal_name"],
+            country=ownership["recipient_meta"]["jurisdiction"],
+            intermediary_count=int(overrides["intermediary_count"]),
+            dataset_version="custom-threshold-override",
+            version=1,
+        )
     payment["recipient_name"] = ownership["recipient_meta"]["legal_name"]
     if not overrides or not overrides.get("destination_country"):
         if overrides and overrides.get("recipient_id"):
@@ -1148,11 +1163,16 @@ def create_review_case(
             }
         )
 
+    case_title = (
+        f"Custom Threshold Check (${payment['amount_usd']:,.0f})"
+        if scenario_id == "custom"
+        else cfg["title"]
+    )
     state = {
         "case_id": case_id,
         "session_id": session_id,
         "scenario_id": scenario_id,
-        "title": cfg["title"],
+        "title": case_title,
         "created_at": now,
         "updated_at": now,
         "status": initial_status,

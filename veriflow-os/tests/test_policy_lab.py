@@ -537,3 +537,111 @@ def test_policy_sensitivity_frontier_monotonicity_and_recommendation() -> None:
     assert bad_cap.status_code == 400
     bad_floor = client.get("/api/policy-lab/sensitivity?bank_change_min_amount_usd=999999")
     assert bad_floor.status_code == 400
+
+
+def test_structured_verification_metadata_and_rule_attribution() -> None:
+    client = TestClient(app)
+
+    replay = client.get("/api/policy-lab/replay?capacity=100").json()
+    summary = replay["summary"]
+    attribution = summary["rule_attribution"]
+    ops_effort = summary["ops_effort"]
+
+    by_rule = {item["rule_id"]: item for item in attribution}
+    assert "VF-BNK-01" in by_rule
+    assert "VF-BASE-LARGE-01" in by_rule
+    assert by_rule["VF-BNK-01"]["policy_a_holds"] == 0
+    assert by_rule["VF-BNK-01"]["policy_b_holds"] > 0
+    assert by_rule["VF-BNK-01"]["net_delta_holds"] == by_rule["VF-BNK-01"]["policy_b_holds"]
+    assert ops_effort["policy_a_hours"] > 0
+    assert ops_effort["policy_b_hours"] > ops_effort["policy_a_hours"]
+    assert ops_effort["incremental_hours"] == round(
+        ops_effort["policy_b_hours"] - ops_effort["policy_a_hours"], 1
+    )
+    assert ops_effort["workload_multiplier"] is not None
+
+    # Failed check (PAY-0039) exposes record ID, method, failure code, and checked_at
+    changed = replay["changed_payments"]
+    failed_row = next(
+        c for c in changed if c["bank_change_verification_status"] == "verification_failed"
+    )
+    failed_detail = client.get(f"/api/policy-lab/payments/{failed_row['payment_id']}").json()
+    p_fail = failed_detail["payment"]
+    assert p_fail["change_request_ref"].startswith("CR-2026-")
+    assert p_fail["verification_record_id"].startswith("VER-2026-")
+    assert p_fail["verification_method"] == "micro_deposit_and_callback"
+    assert p_fail["verification_failure_code"] in {
+        "account_name_mismatch",
+        "contact_unreachable",
+        "provider_timeout",
+    }
+    assert p_fail["verification_checked_at"] is not None
+
+    # Not-verified check exposes change_request_ref + not_started method and null checked_at / record ID
+    nv_row = next(c for c in changed if c["bank_change_verification_status"] == "not_verified")
+    nv_detail = client.get(f"/api/policy-lab/payments/{nv_row['payment_id']}").json()
+    p_nv = nv_detail["payment"]
+    assert p_nv["change_request_ref"].startswith("CR-2026-")
+    assert p_nv["verification_record_id"] is None
+    assert p_nv["verification_method"] == "not_started"
+    assert p_nv["verification_failure_code"] is None
+    assert p_nv["verification_checked_at"] is None
+
+
+def test_custom_csv_replay_and_marketplace_preset_in_memory_only() -> None:
+    client = TestClient(app)
+    sid = f"test-csv-{uuid.uuid4().hex[:8]}"
+
+    # 1. Template (12 rows) and Marketplace Payouts (250 rows)
+    tpl_res = client.get("/api/policy-lab/csv-template?preset=template")
+    assert tpl_res.status_code == 200
+    assert len(tpl_res.text.strip().splitlines()) == 13
+
+    mkt_res = client.get("/api/policy-lab/csv-template?preset=marketplace_payouts")
+    assert mkt_res.status_code == 200
+    assert len(mkt_res.text.strip().splitlines()) == 251
+
+    # 2. Replay 250-row Marketplace Payouts CSV in memory
+    replay_res = client.post(
+        "/api/policy-lab/replay-custom",
+        headers={"X-VeriFlow-Session": sid},
+        json={
+            "csv_text": mkt_res.text,
+            "batch_name": "veriflow_marketplace_payouts_250.csv",
+            "review_capacity": 60,
+        },
+    )
+    assert replay_res.status_code == 200
+    data = replay_res.json()
+    assert data["is_custom_batch"] is True
+    assert data["summary"]["batch_size"] == 250
+    assert len(data["sensitivity_frontier"]["points"]) == 9
+    assert data["summary"]["rule_attribution"]
+    assert set(c["payment_id"] for c in data["changed_payments"]) <= set(
+        data["custom_case_details"].keys()
+    )
+
+    # 3. Verify uploaded CSV rows are not written to SQLite/DB store
+    sentinel_csv = (
+        "payment_id,supplier_name,amount_usd,destination_country,bank_details_changed,bank_change_verification_status\n"
+        "CSV-UNQ-1,UNIQUE-INMEM-SENTINEL-CO,42000,US,true,not_verified\n"
+    )
+    custom_res = client.post(
+        "/api/policy-lab/replay-custom",
+        headers={"X-VeriFlow-Session": sid},
+        json={"csv_text": sentinel_csv, "batch_name": "sentinel.csv", "review_capacity": 10},
+    )
+    assert custom_res.status_code == 200
+    assert custom_res.json()["summary"]["decision_changes"]["allowed_to_held"] == 1
+    from src.policy_lab import POLICY_LAB_DB_PATH
+    if POLICY_LAB_DB_PATH.exists():
+        assert "UNIQUE-INMEM-SENTINEL-CO" not in POLICY_LAB_DB_PATH.read_text(errors="ignore")
+
+    # 4. Malformed CSV returns HTTP 400
+    bad_res = client.post(
+        "/api/policy-lab/replay-custom",
+        headers={"X-VeriFlow-Session": sid},
+        json={"csv_text": "payment_id,supplier_name\nX1,Bad Row\n"},
+    )
+    assert bad_res.status_code == 400
+    assert "Missing required CSV column" in bad_res.json()["detail"]

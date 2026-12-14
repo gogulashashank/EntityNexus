@@ -650,6 +650,10 @@ export interface PolicyLabEvidenceItem {
   state: string;
   label?: string;
   checked_at?: string | null;
+  change_request_ref?: string | null;
+  verification_record_id?: string | null;
+  verification_method?: string | null;
+  verification_failure_code?: string | null;
   detail?: string;
   source: string;
 }
@@ -676,11 +680,16 @@ export interface PolicyLabChangedPayment {
   prior_destination_account: string;
   destination_account: string;
   bank_details_changed: boolean;
+  change_request_ref?: string | null;
   bank_change_verification_status:
     | "not_applicable"
     | "verified"
     | "not_verified"
     | "verification_failed";
+  verification_record_id?: string | null;
+  verification_method?: string | null;
+  verification_failure_code?: string | null;
+  verification_checked_at?: string | null;
   change_type: "allowed_to_held" | "held_to_allowed";
   change_label: string;
   policy_a_decision: "ALLOW" | "HOLD";
@@ -736,6 +745,26 @@ export interface PolicyLabSensitivityFrontier {
   base_policy_b_config: PolicyLabRuleConfig;
   points: PolicyLabSensitivityPoint[];
   recommended_within_capacity: PolicyLabSensitivityPoint | null;
+}
+
+export interface PolicyLabRuleAttributionItem {
+  rule_id: string;
+  title: string;
+  policy_a_holds: number;
+  policy_b_holds: number;
+  net_delta_holds: number;
+  newly_held_by_policy_b: number;
+  newly_released_by_policy_b: number;
+  est_minutes_per_case: number;
+  net_delta_hours: number;
+}
+
+export interface PolicyLabOpsEffort {
+  policy_a_hours: number;
+  policy_b_hours: number;
+  incremental_hours: number;
+  workload_multiplier: number | null;
+  assumption: string;
 }
 
 export interface PolicyLabRuleConfig {
@@ -811,8 +840,10 @@ export interface PolicyLabState {
 
 export interface PolicyLabReplayResponse {
   dataset_version: string;
-  dataset_seed: number;
+  dataset_seed: number | null;
   synthetic_notice: string;
+  is_custom_batch?: boolean;
+  custom_batch_name?: string | null;
   replay_digest_sha256: string;
   policy_b_config?: PolicyLabRuleConfig;
   policy_b_is_tuned?: boolean;
@@ -876,9 +907,12 @@ export interface PolicyLabReplayResponse {
       policy_a: PolicyLabCapacityMetrics;
       policy_b: PolicyLabCapacityMetrics;
     };
+    rule_attribution?: PolicyLabRuleAttributionItem[];
+    ops_effort?: PolicyLabOpsEffort;
   };
   sensitivity_frontier?: PolicyLabSensitivityFrontier;
   changed_payments: PolicyLabChangedPayment[];
+  custom_case_details?: Record<string, PolicyLabCaseComparison>;
   reference_samples: {
     verified_bank_changes: PolicyLabReferenceSample[];
     still_allowed_high_risk: PolicyLabReferenceSample[];
@@ -901,7 +935,11 @@ export interface PolicyLabCaseComparison {
     prior_destination_account: string;
     destination_account: string;
     bank_details_changed: boolean;
+    change_request_ref?: string | null;
     bank_change_verification_status: string;
+    verification_record_id?: string | null;
+    verification_method?: string | null;
+    verification_failure_code?: string | null;
     verification_checked_at: string | null;
     verification_detail: string;
     intermediary_count: number;

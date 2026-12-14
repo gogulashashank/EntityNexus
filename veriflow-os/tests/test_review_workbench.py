@@ -409,3 +409,40 @@ def test_case_persists_across_reload_and_session_isolation() -> None:
     assert rst.status_code == 200
     assert client.get(f"/api/review/cases/{case_a['case_id']}", headers=_headers(sid_a)).status_code == 404
     assert client.get(f"/api/review/cases/{case_b['case_id']}", headers=_headers(sid_b)).status_code == 200
+
+
+def test_custom_threshold_case_via_api() -> None:
+    sid = f"test-custom-{uuid.uuid4().hex[:8]}"
+    res_low = client.post(
+        "/api/review/cases",
+        headers=_headers(sid),
+        json={"scenario_id": "custom", "amount_usd": 49_999, "intermediary_count": 3},
+    )
+    assert res_low.status_code == 200
+    low_case = res_low.json()["case"]
+    assert low_case["scenario_id"] == "custom"
+    assert "49,999" in low_case["title"]
+    assert low_case["policy"]["outcome"] == "CLEARED"
+    assert low_case["status"] == "READY_FOR_DISPATCH"
+
+    res_two_hops = client.post(
+        "/api/review/cases",
+        headers=_headers(sid),
+        json={"scenario_id": "custom", "amount_usd": 75_000, "intermediary_count": 2},
+    )
+    assert res_two_hops.status_code == 200
+    two_hops_case = res_two_hops.json()["case"]
+    assert two_hops_case["evidence"]["ownership"]["intermediary_count"] == 2
+    assert two_hops_case["policy"]["outcome"] == "CLEARED"
+
+    res_high = client.post(
+        "/api/review/cases",
+        headers=_headers(sid),
+        json={"scenario_id": "custom", "amount_usd": 50_000, "intermediary_count": 3},
+    )
+    assert res_high.status_code == 200
+    high_case = res_high.json()["case"]
+    assert high_case["scenario_id"] == "custom"
+    assert "50,000" in high_case["title"]
+    assert high_case["policy"]["outcome"] == "HELD_FOR_REVIEW"
+    assert high_case["status"] == "HELD_FOR_REVIEW"

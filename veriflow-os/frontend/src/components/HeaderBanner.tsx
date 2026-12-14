@@ -7,7 +7,6 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
-  Wrench,
 } from "lucide-react";
 import { useState } from "react";
 import type { ActiveView } from "../types";
@@ -26,7 +25,6 @@ const TABS: Array<{ id: ActiveView; label: string; Icon: typeof ShieldCheck }> =
   { id: "policy_lab", label: "Policy Lab", Icon: FlaskConical },
   { id: "review", label: "$75,000 Case Review", Icon: ShieldAlert },
   { id: "how_it_works", label: "How I Built This", Icon: BookOpen },
-  { id: "advanced", label: "Advanced Tools", Icon: Wrench },
 ];
 
 export function HeaderBanner({

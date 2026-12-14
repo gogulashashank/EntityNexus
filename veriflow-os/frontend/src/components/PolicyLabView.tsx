@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
+  BarChart3,
   ClipboardCheck,
   Download,
   FileSearch,
@@ -14,6 +15,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   TrendingUp,
+  Upload,
   UserCheck,
   X,
 } from "lucide-react";
@@ -66,6 +68,10 @@ interface PolicyLabViewProps {
     bank_change_verification_status?: string;
     supplier_name?: string;
   }) => void;
+  onUploadCustomCsv: (csvText: string, batchName: string) => Promise<boolean>;
+  onLoadMarketplacePreset: () => void;
+  onClearCustomCsv: () => void;
+  csvTemplateUrl: string;
 }
 
 const DEFAULT_RULE_CONFIG: PolicyLabRuleConfig = {
@@ -172,6 +178,11 @@ function triggerDownload(filename: string, content: string, mimeType: string) {
   window.URL.revokeObjectURL(url);
 }
 
+function formatUtcTimestamp(ts: string | null | undefined): string {
+  if (!ts) return "Not checked yet";
+  return ts.replace("T", " ").replace("+00:00", " UTC");
+}
+
 function verificationBadge(status: string) {
   switch (status) {
     case "verification_failed":
@@ -219,7 +230,12 @@ export function PolicyLabView({
   onActivatePolicyB,
   onRevertPolicyA,
   onEvaluateSample,
+  onUploadCustomCsv,
+  onLoadMarketplacePreset,
+  onClearCustomCsv,
+  csvTemplateUrl,
 }: PolicyLabViewProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [activeFilter, setActiveFilter] = useState<FilterKey>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
@@ -652,6 +668,79 @@ export function PolicyLabView({
               </p>
             </div>
           </div>
+
+          {/* Bring Your Own Anonymized CSV (In-Memory Replay) */}
+          <div className="rounded-xl bg-white border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Upload className="w-4 h-4 text-slate-700" />
+                <span className="text-xs font-bold text-slate-900">
+                  Bring Your Own Anonymized CSV (In-Memory Replay)
+                </span>
+                {replay.is_custom_batch && (
+                  <span className="inline-flex items-center rounded-full bg-indigo-100 border border-indigo-300 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-900">
+                    Active CSV: {replay.custom_batch_name || "Custom upload"} ({summary.batch_size.toLocaleString("en-US")} rows)
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-600">
+                Evaluated strictly in memory; uploaded CSV rows are never written to PostgreSQL or SQLite.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                aria-label="Upload anonymized payment CSV"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const text = await file.text();
+                  await onUploadCustomCsv(text, file.name);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-900 hover:text-white hover:border-slate-900 disabled:opacity-60 transition cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload CSV</span>
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={onLoadMarketplacePreset}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-60 transition cursor-pointer"
+              >
+                <span>Try Marketplace Payouts CSV (250 rows)</span>
+              </button>
+              <a
+                href={csvTemplateUrl}
+                download="veriflow_anonymized_template.csv"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download CSV Template</span>
+              </a>
+              {replay.is_custom_batch && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={onClearCustomCsv}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 transition cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Return to 1,000-Payment Synthetic Batch</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1026,6 +1115,113 @@ export function PolicyLabView({
         );
       })()}
 
+      {/* Rule Attribution & Estimated Ops Effort */}
+      {summary.rule_attribution && summary.ops_effort && (
+        <section
+          aria-label="Rule attribution and estimated ops effort"
+          className="soft-card p-6 space-y-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-slate-700" />
+                <h2 className="text-base font-bold text-slate-900">
+                  Rule Attribution &amp; Estimated Ops Effort
+                </h2>
+              </div>
+              <p className="text-xs text-slate-600 max-w-3xl">
+                {summary.ops_effort.assumption}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 text-right">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Policy A Effort
+                </div>
+                <div className="text-base font-bold font-mono-tabular text-slate-900">
+                  {summary.ops_effort.policy_a_hours.toFixed(1)} hrs
+                </div>
+              </div>
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-3.5 py-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700">
+                  Policy B Effort
+                </div>
+                <div className="text-base font-bold font-mono-tabular text-indigo-950">
+                  {summary.ops_effort.policy_b_hours.toFixed(1)} hrs
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Incremental Delta
+                </div>
+                <div className="text-base font-bold font-mono-tabular text-slate-900">
+                  {summary.ops_effort.incremental_hours >= 0 ? "+" : ""}
+                  {summary.ops_effort.incremental_hours.toFixed(1)} hrs
+                  {summary.ops_effort.workload_multiplier !== null && (
+                    <span className="text-xs font-normal text-slate-500 ml-1">
+                      ({summary.ops_effort.workload_multiplier}x)
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  <th className="py-2.5 px-4">Rule</th>
+                  <th className="py-2.5 px-4 text-right">Policy A Holds</th>
+                  <th className="py-2.5 px-4 text-right">Policy B Holds</th>
+                  <th className="py-2.5 px-4 text-right">Net Delta</th>
+                  <th className="py-2.5 px-4 text-right">Est. Min / Case</th>
+                  <th className="py-2.5 px-4 text-right">Net Ops Hours</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {summary.rule_attribution.map((item) => (
+                  <tr key={item.rule_id} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-4">
+                      <span className="font-mono font-bold text-slate-900">{item.rule_id}</span>
+                      <span className="text-slate-600 ml-2">{item.title}</span>
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono-tabular text-slate-700">
+                      {item.policy_a_holds}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono-tabular font-semibold text-slate-900">
+                      {item.policy_b_holds}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono-tabular font-semibold">
+                      <span
+                        className={
+                          item.net_delta_holds > 0
+                            ? "text-amber-800"
+                            : item.net_delta_holds < 0
+                            ? "text-emerald-700"
+                            : "text-slate-500"
+                        }
+                      >
+                        {item.net_delta_holds > 0 ? "+" : ""}
+                        {item.net_delta_holds}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono-tabular text-slate-600">
+                      {item.est_minutes_per_case}m
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono-tabular font-semibold text-slate-900">
+                      {item.net_delta_hours > 0 ? "+" : ""}
+                      {item.net_delta_hours.toFixed(1)} hrs
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {/* Case Drill-Down Side-by-Side Comparison (opens when a row or reference case is inspected) */}
       {(selectedCase || caseLoading) && (
         <section
@@ -1069,12 +1265,22 @@ export function PolicyLabView({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={escalatingPaymentId === selectedCase.payment.payment_id}
+                      disabled={
+                        Boolean(replay.is_custom_batch) ||
+                        escalatingPaymentId === selectedCase.payment.payment_id
+                      }
+                      title={
+                        replay.is_custom_batch
+                          ? "Escalation to persistent Review Workbench is disabled for in-memory custom CSV uploads to avoid persisting uploaded rows."
+                          : undefined
+                      }
                       onClick={() => onSendToWorkbench(selectedCase.payment.payment_id)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-60 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
                     >
                       <span>
-                        {escalatingPaymentId === selectedCase.payment.payment_id
+                        {replay.is_custom_batch
+                          ? "In-Memory CSV Only"
+                          : escalatingPaymentId === selectedCase.payment.payment_id
                           ? "Escalating..."
                           : selectedCase.policy_b_result.decision === "HOLD"
                           ? "Send to Review Workbench"
@@ -1095,23 +1301,60 @@ export function PolicyLabView({
                 </div>
 
                 {/* Bank Change Evidence Banner */}
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                      Destination Account Verification Evidence
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        Destination Account Verification Evidence
+                      </div>
+                      <p className="text-sm text-slate-800 font-medium">
+                        {selectedCase.payment.verification_detail}
+                      </p>
                     </div>
-                    <p className="text-sm text-slate-800 font-medium">
-                      {selectedCase.payment.verification_detail}
-                    </p>
+                    <span
+                      className={`text-xs font-semibold px-3 py-1 rounded-full border ${
+                        verificationBadge(selectedCase.payment.bank_change_verification_status).cls
+                      }`}
+                    >
+                      {verificationBadge(selectedCase.payment.bank_change_verification_status).label} (
+                      {selectedCase.payment.bank_change_verification_status})
+                    </span>
                   </div>
-                  <span
-                    className={`text-xs font-semibold px-3 py-1 rounded-full border ${
-                      verificationBadge(selectedCase.payment.bank_change_verification_status).cls
-                    }`}
-                  >
-                    {verificationBadge(selectedCase.payment.bank_change_verification_status).label} (
-                    {selectedCase.payment.bank_change_verification_status})
-                  </span>
+
+                  <div className="flex flex-wrap gap-2 pt-1 border-t border-slate-200/80 text-xs">
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-slate-700">
+                      <span className="text-slate-500">Change Request:</span>
+                      <code className="font-mono font-semibold text-slate-900">
+                        {selectedCase.payment.change_request_ref ?? "None"}
+                      </code>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-slate-700">
+                      <span className="text-slate-500">Verification Record:</span>
+                      <code className="font-mono font-semibold text-slate-900">
+                        {selectedCase.payment.verification_record_id ?? "None (check not run)"}
+                      </code>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-slate-700">
+                      <span className="text-slate-500">Method:</span>
+                      <code className="font-mono font-semibold text-slate-900">
+                        {selectedCase.payment.verification_method ?? "None"}
+                      </code>
+                    </span>
+                    {selectedCase.payment.verification_failure_code && (
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-red-50 border border-red-200 px-2.5 py-1 text-red-900">
+                        <span className="text-red-700">Failure Code:</span>
+                        <code className="font-mono font-bold">
+                          {selectedCase.payment.verification_failure_code}
+                        </code>
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-slate-700">
+                      <span className="text-slate-500">Checked At:</span>
+                      <code className="font-mono font-semibold text-slate-900">
+                        {formatUtcTimestamp(selectedCase.payment.verification_checked_at)}
+                      </code>
+                    </span>
+                  </div>
                 </div>
 
                 {/* Policy A vs Policy B Explanations */}
@@ -1181,11 +1424,24 @@ export function PolicyLabView({
                           </div>
                           <ul className="space-y-1 text-xs text-slate-700 bg-white border border-slate-200 rounded-lg p-3">
                             {pol.evidence_used.map((ev, idx) => (
-                              <li key={`${ev.field}-${idx}`}>
-                                <strong>{ev.field}:</strong> {ev.value}{" "}
-                                <span className="text-slate-500">
-                                  ({ev.state} · {ev.source})
-                                </span>
+                              <li key={`${ev.field}-${idx}`} className="space-y-0.5">
+                                <div>
+                                  <strong>{ev.field}:</strong> {ev.value}{" "}
+                                  <span className="text-slate-500">
+                                    ({ev.state} · {ev.source})
+                                  </span>
+                                </div>
+                                {(ev.verification_record_id ||
+                                  ev.verification_method ||
+                                  ev.verification_failure_code ||
+                                  ev.checked_at) && (
+                                  <div className="text-[11px] font-mono text-slate-600 pl-2">
+                                    {ev.verification_record_id && `rec:${ev.verification_record_id} · `}
+                                    {ev.verification_method && `method:${ev.verification_method} · `}
+                                    {ev.verification_failure_code && `err:${ev.verification_failure_code} · `}
+                                    {ev.checked_at ? `checked:${formatUtcTimestamp(ev.checked_at)}` : "not yet checked"}
+                                  </div>
+                                )}
                               </li>
                             ))}
                           </ul>
@@ -1406,6 +1662,8 @@ export function PolicyLabView({
                           {row.supplier_id} · {row.destination_country} ·{" "}
                           {row.risk_class === "scripted_high_risk"
                             ? "Scripted high-risk"
+                            : row.risk_class === "unknown"
+                            ? "Uploaded CSV row"
                             : "Legitimate fixture"}
                         </div>
                       </td>
@@ -1459,7 +1717,7 @@ export function PolicyLabView({
                             <FileSearch className="w-3.5 h-3.5" />
                             <span>Inspect</span>
                           </button>
-                          {row.policy_b_decision === "HOLD" && (
+                          {row.policy_b_decision === "HOLD" && !replay.is_custom_batch && (
                             <button
                               type="button"
                               disabled={escalatingPaymentId === row.payment_id}

@@ -82,7 +82,10 @@ export function HowIBuiltThisView() {
                 <strong>Server-side sandbox policy state:</strong> Saved decisions remain inactive until explicitly activated via <code>POST /api/policy-lab/activate</code> (requires <code>approve_sandbox</code>), and <code>revert</code> restores Policy A cleanly.
               </li>
               <li>
-                <strong>Dual-control &amp; dispatch binding ($75k case):</strong> Same-actor self-approval rejection (HTTP 403), stale-approval invalidation (HTTP 409), and idempotent dispatch uniqueness in SQLite.
+                <strong>Dual-control &amp; dispatch binding ($75k case):</strong> Same-actor self-approval rejection (HTTP 403), stale-approval invalidation (HTTP 409), and idempotent dispatch uniqueness via server-side primary-key constraints (Neon PostgreSQL / SQLite fallback).
+              </li>
+              <li>
+                <strong>In-memory BYO CSV &amp; rule attribution:</strong> Anonymized payment CSV batches (or the 250-row Marketplace Payouts sample) are validated and replayed strictly in memory via <code>POST /api/policy-lab/replay-custom</code> without writing uploaded rows to persistent storage.
               </li>
               <li>
                 <strong>Session isolation:</strong> Policy decisions, sandbox state, and review cases are partitioned by <code>X-VeriFlow-Session</code>.
@@ -135,7 +138,7 @@ export function HowIBuiltThisView() {
             </h3>
           </div>
           <pre className="rounded-xl bg-slate-900 text-slate-100 p-4 text-xs font-mono overflow-x-auto leading-relaxed">
-{`# 1. Run backend, Policy Lab & workbench tests (37 tests)
+{`# 1. Run backend, Policy Lab & workbench tests (52 tests)
 cd veriflow-os
 pytest -v
 

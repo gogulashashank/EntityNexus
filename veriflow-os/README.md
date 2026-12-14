@@ -28,7 +28,7 @@ VeriFlow is a sandbox control environment with two connected workflows:
 
 | Component | Real / Enforced Behavior | Simulated / Boundary |
 | --- | --- | --- |
-| Policy replay & drill-down | Shared deterministic evaluator in `src/policy_lab.py`; batch counts reconcile dynamically from replay outputs | 1,000-payment batch uses synthetic fixture seed `20261211` (`Synthetic data · No money moves`) |
+| Policy replay & drill-down | Shared deterministic evaluator in `src/policy_lab.py`; rule attribution, heuristic ops-hours effort, structured verification evidence, and sensitivity frontier reconcile dynamically from replay outputs | Default 1,000-payment batch uses synthetic fixture seed `20261211` (`Synthetic data · No money moves`); uploaded anonymized CSV batches (or 250-row Marketplace sample) are evaluated strictly in memory |
 | Sandbox decision & activation | Persisted per session via `src/db_store.py` (PostgreSQL / SQLite fallback); requires explicit activation (`approve_sandbox` check) and supports instant revert | Demo policy versions apply inside this sandbox session only; no production traffic routing |
 | Dual-control & dispatch guard | Server-side self-approval block (`HTTP 403`), approval binding (`HTTP 409` on screening v2 / payment change), PK dispatch lock | Simulated reviewer personas (`Maya Lin`, `David Okafor`); simulated dispatch moves zero funds |
 | Persistence | Partitioned by `X-VeriFlow-Session` via `src/db_store.py` (PostgreSQL via `psycopg` when `DATABASE_URL`/`POSTGRES_URL` is configured; SQLite fallback otherwise) | Local/fallback SQLite uses local `data/` (or ephemeral worker `/tmp` if no Postgres env var is attached) |
@@ -36,7 +36,7 @@ VeriFlow is a sandbox control environment with two connected workflows:
 ## Running Locally & Running Tests
 
 ```bash
-# 1. Run full backend test suite (42 tests across Policy Lab, Case Review, and Postgres/SQLite storage)
+# 1. Run full backend test suite (52 tests across Policy Lab, Case Review, and Postgres/SQLite storage)
 cd veriflow-os
 pytest -v
 

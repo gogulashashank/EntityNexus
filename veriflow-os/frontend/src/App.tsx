@@ -162,6 +162,8 @@ export function App() {
   const [policyCaseLoading, setPolicyCaseLoading] = useState<boolean>(false);
   const [escalatingPaymentId, setEscalatingPaymentId] = useState<string | null>(null);
   const [policyError, setPolicyError] = useState<string | null>(null);
+  const [customCsvText, setCustomCsvText] = useState<string | null>(null);
+  const [customBatchName, setCustomBatchName] = useState<string | null>(null);
 
   // Core Payment Review Workbench ($75,000 Case & Escalated Queue) state
   const [scenarios, setScenarios] = useState<ReviewScenarioSummary[]>([]);
@@ -260,36 +262,54 @@ export function App() {
     async (
       sid: string,
       capacity: number,
-      cfg: PolicyLabRuleConfig = policyBConfig
-    ) => {
+      cfg: PolicyLabRuleConfig = policyBConfig,
+      csvOverride?: string | null,
+      batchNameOverride?: string | null
+    ): Promise<PolicyLabReplayResponse | null> => {
       const seq = ++replaySeqRef.current;
+      const activeCsv = csvOverride !== undefined ? csvOverride : customCsvText;
+      const activeName = batchNameOverride !== undefined ? batchNameOverride : customBatchName;
       setPolicyLoading(true);
       setPolicyError(null);
       try {
-        const res = await fetch(
-          `${API_BASE}/api/policy-lab/replay?capacity=${capacity}&${buildPolicyBQueryParams(cfg)}`,
-          { headers: { "X-VeriFlow-Session": sid } }
-        );
-        if (seq !== replaySeqRef.current) return;
+        const res = activeCsv
+          ? await fetch(`${API_BASE}/api/policy-lab/replay-custom`, {
+              method: "POST",
+              headers: sessionHeaders(sid),
+              body: JSON.stringify({
+                csv_text: activeCsv,
+                batch_name: activeName || "uploaded_anonymized_batch.csv",
+                review_capacity: capacity,
+                policy_b_config: cfg,
+              }),
+            })
+          : await fetch(
+              `${API_BASE}/api/policy-lab/replay?capacity=${capacity}&${buildPolicyBQueryParams(cfg)}`,
+              { headers: { "X-VeriFlow-Session": sid } }
+            );
+        if (seq !== replaySeqRef.current) return null;
         if (!res.ok) {
           setPolicyError(await parseApiError(res));
-          return;
+          return null;
         }
         const data: PolicyLabReplayResponse = await res.json();
         if (seq === replaySeqRef.current) {
           setPolicyReplay(data);
+          return data;
         }
+        return null;
       } catch {
         if (seq === replaySeqRef.current) {
           setPolicyError("Network error while running Policy Lab replay.");
         }
+        return null;
       } finally {
         if (seq === replaySeqRef.current) {
           setPolicyLoading(false);
         }
       }
     },
-    [policyBConfig]
+    [customBatchName, customCsvText, policyBConfig, sessionHeaders]
   );
 
   const handleInspectPayment = useCallback(
@@ -298,6 +318,10 @@ export function App() {
       cfg: PolicyLabRuleConfig = policyBConfig,
       sid: string = sessionId
     ) => {
+      if (policyReplay?.is_custom_batch && policyReplay.custom_case_details?.[paymentId]) {
+        setSelectedPolicyCase(policyReplay.custom_case_details[paymentId]);
+        return;
+      }
       setPolicyCaseLoading(true);
       setPolicyError(null);
       try {
@@ -316,8 +340,44 @@ export function App() {
         setPolicyCaseLoading(false);
       }
     },
-    [policyBConfig, sessionId]
+    [policyBConfig, policyReplay, sessionId]
   );
+
+  const handleReplayCustomCsv = async (csvText: string, batchName: string): Promise<boolean> => {
+    setSelectedPolicyCase(null);
+    const data = await fetchPolicyReplay(sessionId, capacityInput, policyBConfig, csvText, batchName);
+    if (data) {
+      setCustomCsvText(csvText);
+      setCustomBatchName(batchName);
+      return true;
+    }
+    return false;
+  };
+
+  const handleLoadPresetCsv = async (preset: "marketplace_payouts") => {
+    setPolicyLoading(true);
+    setPolicyError(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/policy-lab/csv-template?preset=${preset}`);
+      if (!res.ok) {
+        setPolicyError(await parseApiError(res));
+        setPolicyLoading(false);
+        return;
+      }
+      const csvText = await res.text();
+      await handleReplayCustomCsv(csvText, "veriflow_marketplace_payouts_250.csv");
+    } catch {
+      setPolicyError("Network error while loading sample Marketplace Payouts CSV.");
+      setPolicyLoading(false);
+    }
+  };
+
+  const handleClearCustomCsv = async () => {
+    setCustomCsvText(null);
+    setCustomBatchName(null);
+    setSelectedPolicyCase(null);
+    await fetchPolicyReplay(sessionId, capacityInput, policyBConfig, null, null);
+  };
 
   const handleChangeCapacity = (nextCap: number) => {
     setCapacityInput(nextCap);
@@ -333,16 +393,23 @@ export function App() {
       window.clearTimeout(replayDebounceRef.current);
       replayDebounceRef.current = null;
     }
-    const runNow = () => {
-      fetchPolicyReplay(sessionId, capacityInput, nextCfg);
+    const runNow = async () => {
+      const nextReplay = await fetchPolicyReplay(sessionId, capacityInput, nextCfg);
       if (selectedPolicyCase) {
-        handleInspectPayment(selectedPolicyCase.payment.payment_id, nextCfg, sessionId);
+        const pid = selectedPolicyCase.payment.payment_id;
+        if (nextReplay?.is_custom_batch) {
+          setSelectedPolicyCase(nextReplay.custom_case_details?.[pid] ?? null);
+        } else {
+          handleInspectPayment(pid, nextCfg, sessionId);
+        }
       }
     };
     if (immediate || typeof window === "undefined") {
-      runNow();
+      void runNow();
     } else {
-      replayDebounceRef.current = window.setTimeout(runNow, 150);
+      replayDebounceRef.current = window.setTimeout(() => {
+        void runNow();
+      }, 150);
     }
   };
 
@@ -856,6 +923,8 @@ export function App() {
       localStorage.setItem(SESSION_KEY, nextSession);
       setSessionId(nextSession);
       setSelectedPolicyCase(null);
+      setCustomCsvText(null);
+      setCustomBatchName(null);
       setCapacityInput(100);
       setPolicyBConfig(DEFAULT_POLICY_B_CONFIG);
       setReviewCases([]);
@@ -864,7 +933,7 @@ export function App() {
       if (activeView === "review") {
         await ensureReviewWorkbenchLoaded(nextSession, true);
       } else {
-        await fetchPolicyReplay(nextSession, 100, DEFAULT_POLICY_B_CONFIG);
+        await fetchPolicyReplay(nextSession, 100, DEFAULT_POLICY_B_CONFIG, null, null);
         await handleEvaluateSample(nextSession);
       }
     } catch {
@@ -1104,6 +1173,10 @@ export function App() {
             onActivatePolicyB={handleActivatePolicyB}
             onRevertPolicyA={handleRevertPolicyA}
             onEvaluateSample={(override) => handleEvaluateSample(sessionId, override)}
+            onUploadCustomCsv={handleReplayCustomCsv}
+            onLoadMarketplacePreset={() => handleLoadPresetCsv("marketplace_payouts")}
+            onClearCustomCsv={handleClearCustomCsv}
+            csvTemplateUrl={`${API_BASE}/api/policy-lab/csv-template?preset=template`}
           />
         )}
 
@@ -1230,6 +1303,29 @@ export function App() {
           </div>
         )}
       </main>
+
+      <footer className="max-w-7xl mx-auto px-4 sm:px-8 pb-8 pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+        <span>
+          VeriFlow Payment Control Lab · Synthetic evaluation sandbox · No real money or PII
+        </span>
+        {activeView !== "advanced" ? (
+          <button
+            type="button"
+            onClick={() => navigateView("advanced")}
+            className="underline hover:text-slate-800 cursor-pointer"
+          >
+            Exploratory archive: legacy simulation modules
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => navigateView("policy_lab")}
+            className="underline hover:text-slate-800 cursor-pointer"
+          >
+            Return to Policy Lab
+          </button>
+        )}
+      </footer>
     </div>
   );
 }

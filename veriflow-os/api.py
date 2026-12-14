@@ -4,6 +4,7 @@ import json
 import duckdb
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 import pandas as pd
 from pydantic import BaseModel
 
@@ -39,11 +40,13 @@ from src.policy_lab import (
     activate_sandbox_policy,
     compute_policy_sensitivity_frontier,
     evaluate_with_active_sandbox_policy,
+    generate_csv_template,
     get_payment_case_comparison,
     get_policy_lab_state,
     record_policy_decision,
     reset_policy_lab_session,
     revert_sandbox_policy,
+    run_custom_batch_comparison,
     run_policy_comparison,
 )
 from src.review_workbench import (
@@ -128,6 +131,7 @@ class ReviewCaseCreateRequest(BaseModel):
     amount_usd: float | None = None
     currency: str | None = None
     recipient_id: str | None = None
+    intermediary_count: int | None = None
     destination_country: str | None = None
     destination_account: str | None = None
     stated_reason: str | None = None
@@ -161,6 +165,13 @@ class PolicyLabEscalationRequest(BaseModel):
 class BankVerificationRequest(BaseModel):
     actor_id: str = "analyst_maya"
     note: str = ""
+
+
+class CustomCsvReplayRequest(BaseModel):
+    csv_text: str
+    batch_name: str = "uploaded_anonymized_batch.csv"
+    review_capacity: int = DEFAULT_REVIEW_CAPACITY
+    policy_b_config: dict | None = None
 
 
 class PolicyDecisionRequest(BaseModel):
@@ -837,6 +848,34 @@ def api_policy_lab_replay(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/policy-lab/replay-custom")
+def api_policy_lab_replay_custom(
+    req: CustomCsvReplayRequest,
+    x_veriflow_session: str | None = Header(default=None),
+) -> dict:
+    sid = _resolve_session_id(x_veriflow_session)
+    try:
+        return run_custom_batch_comparison(
+            sid,
+            csv_text=req.csv_text,
+            batch_name=req.batch_name,
+            review_capacity=req.review_capacity,
+            policy_b_config=req.policy_b_config,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/policy-lab/csv-template")
+def api_policy_lab_csv_template(preset: str = "template") -> PlainTextResponse:
+    filename, csv_text = generate_csv_template(preset=preset)
+    return PlainTextResponse(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/api/policy-lab/sensitivity")
