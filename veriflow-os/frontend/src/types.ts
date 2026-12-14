@@ -493,6 +493,33 @@ export interface BoundSnapshot {
   ownership_version: number;
   screening_version: number;
   policy_version: string;
+  bank_verification_version?: number;
+  bank_verification_status?: string;
+}
+
+export interface BankVerificationEvidence {
+  version: number;
+  changed: boolean;
+  status: "not_applicable" | "verified" | "not_verified" | "verification_failed" | string;
+  prior_destination_account: string;
+  submitted_destination_account: string;
+  checked_at: string | null;
+  source_type: string;
+  source_label: string;
+  summary: string;
+  verified_by?: string | null;
+  verification_note?: string | null;
+}
+
+export interface PolicyLabSourceContext {
+  origin: string;
+  payment_id: string;
+  dataset_version: string;
+  policy_b_config?: PolicyLabRuleConfig;
+  policy_b_is_tuned?: boolean;
+  policy_a_decision: "ALLOW" | "HOLD";
+  policy_b_decision: "ALLOW" | "HOLD";
+  decision_change_summary: string;
 }
 
 export interface ApprovalRecord {
@@ -521,6 +548,7 @@ export interface TimelineEvent {
   evidence_versions: {
     ownership: number;
     screening: number;
+    bank_verification?: number;
   };
   policy_version: string;
   valid_for_release: boolean | null;
@@ -551,12 +579,14 @@ export interface ReviewCase {
   idempotent_replay?: boolean;
   stale_approval_notice: string | null;
   requires_fresh_approval: boolean;
+  source_context?: PolicyLabSourceContext | null;
   payment: {
     amount_usd: number;
     currency: string;
     recipient_id: string;
     recipient_name: string;
     destination_country: string;
+    prior_destination_account?: string;
     destination_account: string;
     stated_reason: string;
   };
@@ -574,6 +604,8 @@ export interface ReviewCase {
     ownership_history: OwnershipEvidence[];
     screening: ScreeningEvidence;
     screening_history: ScreeningEvidence[];
+    bank_verification?: BankVerificationEvidence | null;
+    bank_verification_history?: BankVerificationEvidence[];
     instruction_and_market: {
       status: string;
       source_type: string;

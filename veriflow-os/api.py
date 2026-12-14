@@ -48,7 +48,9 @@ from src.policy_lab import (
 from src.review_workbench import (
     ConflictError,
     SIMULATED_ACTORS,
+    complete_bank_verification,
     create_review_case,
+    create_review_case_from_policy_lab,
     get_review_case,
     list_review_cases,
     list_review_scenarios,
@@ -148,6 +150,16 @@ class ReviewPaymentUpdateRequest(BaseModel):
 
 class ReviewDispatchRequest(BaseModel):
     actor_id: str = "approver_david"
+
+
+class PolicyLabEscalationRequest(BaseModel):
+    payment_id: str
+    policy_b_config: dict | None = None
+
+
+class BankVerificationRequest(BaseModel):
+    actor_id: str = "analyst_maya"
+    note: str = ""
 
 
 class PolicyDecisionRequest(BaseModel):
@@ -642,6 +654,25 @@ def api_create_review_case(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/review/cases/from-policy-lab")
+def api_create_review_case_from_policy_lab(
+    req: PolicyLabEscalationRequest,
+    x_veriflow_session: str | None = Header(default=None),
+) -> dict:
+    sid = _resolve_session_id(x_veriflow_session)
+    try:
+        case = create_review_case_from_policy_lab(
+            sid,
+            payment_id=req.payment_id,
+            policy_b_config=req.policy_b_config,
+        )
+        return {"case": case}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.get("/api/review/cases/{case_id}")
 def api_get_review_case(
     case_id: str,
@@ -730,6 +761,29 @@ def api_review_retry_verification(
         return {"case": retry_ownership_verification(sid, case_id)}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/review/cases/{case_id}/verify-bank-change")
+def api_review_verify_bank_change(
+    case_id: str,
+    req: BankVerificationRequest,
+    x_veriflow_session: str | None = Header(default=None),
+) -> dict:
+    sid = _resolve_session_id(x_veriflow_session)
+    try:
+        case = complete_bank_verification(
+            sid,
+            case_id=case_id,
+            actor_id=req.actor_id,
+            verification_note=req.note,
+        )
+        return {"case": case}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/review/cases/{case_id}/dispatch")

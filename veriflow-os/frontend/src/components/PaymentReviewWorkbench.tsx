@@ -3,14 +3,17 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   Edit3,
   FileText,
+  FlaskConical,
   History,
   Info,
+  Landmark,
   Lock,
   RefreshCw,
   Send,
@@ -19,6 +22,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
+  BankVerificationEvidence,
   ReviewActor,
   ReviewCase,
   ReviewScenarioSummary,
@@ -27,12 +31,15 @@ import type {
 
 interface PaymentReviewWorkbenchProps {
   scenarios: ReviewScenarioSummary[];
+  sessionCases: ReviewCase[];
   reviewCase: ReviewCase | null;
   loading: boolean;
   mutating: boolean;
   errorMessage: string | null;
   onDismissError: () => void;
   onSelectScenario: (scenarioId: string) => void;
+  onSelectSessionCase: (caseId: string) => void;
+  onBackToPolicyLab: () => void;
   onCreateCustomCase: (params: {
     amount_usd: number;
     recipient_id: string;
@@ -57,6 +64,7 @@ interface PaymentReviewWorkbenchProps {
     reason: string;
   }) => Promise<boolean>;
   onRetryVerification: () => void;
+  onVerifyBankChange: (actorId: string, note: string) => Promise<boolean>;
   onDispatch: (actorId: string) => void;
 }
 
@@ -198,24 +206,57 @@ function timelineActionLabel(action: string) {
   }
 }
 
+function bankVerificationBadge(status: BankVerificationEvidence["status"]) {
+  switch (status) {
+    case "verified":
+      return {
+        text: "Independently verified",
+        cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
+      };
+    case "verification_failed":
+      return {
+        text: "Verification failed",
+        cls: "bg-red-50 text-red-900 border-red-300",
+      };
+    case "not_verified":
+      return {
+        text: "Not verified",
+        cls: "bg-amber-50 text-amber-900 border-amber-300",
+      };
+    default:
+      return {
+        text: "Unchanged account",
+        cls: "bg-slate-100 text-slate-700 border-slate-200",
+      };
+  }
+}
+
 export function PaymentReviewWorkbench({
   scenarios,
+  sessionCases,
   reviewCase,
   loading,
   mutating,
   errorMessage,
   onDismissError,
   onSelectScenario,
+  onSelectSessionCase,
+  onBackToPolicyLab,
   onCreateCustomCase,
   onPerformAction,
   onSimulateScreeningV2,
   onUpdatePaymentTerms,
   onRetryVerification,
+  onVerifyBankChange,
   onDispatch,
 }: PaymentReviewWorkbenchProps) {
   const [selectedActorId, setSelectedActorId] = useState<string>("analyst_maya");
   const [reasonText, setReasonText] = useState<string>("");
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
+  const [bankVerifyNote, setBankVerifyNote] = useState<string>(
+    "Confirmed updated destination account via out-of-band phone callback with supplier treasury contact."
+  );
+  const [bankVerifyError, setBankVerifyError] = useState<string | null>(null);
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [showEditPayment, setShowEditPayment] = useState(false);
   const [showTechDigest, setShowTechDigest] = useState(false);
@@ -451,6 +492,114 @@ export function PaymentReviewWorkbench({
           </div>
         )}
       </section>
+
+      {/* Session Case Queue (Switch between Policy Lab escalations and scenarios) */}
+      {sessionCases.length > 0 && (
+        <section
+          aria-label="Session case queue"
+          className="soft-card p-4 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Session Review Queue ({sessionCases.length}{" "}
+              {sessionCases.length === 1 ? "case" : "cases"})
+            </span>
+            {reviewCase.source_context?.origin === "policy_lab" && (
+              <button
+                type="button"
+                onClick={onBackToPolicyLab}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Policy Lab</span>
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {sessionCases.map((c) => {
+              const active = c.case_id === reviewCase.case_id;
+              const isFromLab = c.source_context?.origin === "policy_lab";
+              const st = caseStatusStyle(c.status);
+              return (
+                <button
+                  key={c.case_id}
+                  type="button"
+                  disabled={loading || mutating}
+                  onClick={() => onSelectSessionCase(c.case_id)}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs transition cursor-pointer ${
+                    active
+                      ? "bg-slate-900 text-white border-slate-900"
+                      : "bg-white text-slate-800 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  <span className="font-mono font-semibold">
+                    {c.source_context?.payment_id ?? c.case_id}
+                  </span>
+                  <span className={active ? "text-slate-300" : "text-slate-500"}>
+                    {formatMoney(c.payment.amount_usd, c.payment.currency)}
+                  </span>
+                  {isFromLab && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                        active
+                          ? "bg-indigo-500 text-white"
+                          : "bg-indigo-50 text-indigo-800 border border-indigo-200"
+                      }`}
+                    >
+                      From Policy Lab
+                    </span>
+                  )}
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                      active
+                        ? "bg-white/15 text-white border-white/25"
+                        : st.badge
+                    }`}
+                  >
+                    {c.status_label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Policy Lab Escalation Origin Banner */}
+      {reviewCase.source_context?.origin === "policy_lab" && (
+        <section
+          aria-label="Policy Lab escalation origin"
+          className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-3">
+            <FlaskConical className="w-5 h-5 text-indigo-700 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-indigo-800">
+                  Escalated from Policy Lab
+                </span>
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-indigo-900">
+                  {reviewCase.source_context.payment_id} · {reviewCase.source_context.dataset_version}
+                </span>
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-900 text-white">
+                  {reviewCase.source_context.decision_change_summary}
+                </span>
+              </div>
+              <p className="text-xs text-slate-700">
+                Synthetic supplier payment escalated under {reviewCase.policy.policy_version}. Complete verification and dual-control approval before simulated dispatch.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onBackToPolicyLab}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-indigo-200 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Policy Lab</span>
+          </button>
+        </section>
+      )}
 
       {/* Live API or Validation Error Banner */}
       {(errorMessage || localValidationError) && (
@@ -892,6 +1041,106 @@ export function PaymentReviewWorkbench({
                     </div>
                   )}
                 </div>
+
+                {/* 3. Destination Bank Account Verification (when bank-change check is present) */}
+                {reviewCase.evidence.bank_verification && (() => {
+                  const bv = reviewCase.evidence.bank_verification;
+                  const bvBadge = bankVerificationBadge(bv.status);
+                  const needsBankCallback =
+                    (bv.status === "not_verified" || bv.status === "verification_failed") &&
+                    !isTerminal;
+                  const bvHistory = reviewCase.evidence.bank_verification_history ?? [];
+                  return (
+                    <div className="rounded-xl bg-white border border-slate-200 p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                          <Landmark className="w-4 h-4 text-slate-600" />
+                          <span>Destination Bank Account Verification (v{bv.version})</span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${bvBadge.cls}`}
+                          >
+                            {bvBadge.text} ({bv.status})
+                          </span>
+                          <span
+                            className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${sourceBadgeStyle(
+                              bv.source_type
+                            )}`}
+                          >
+                            {sourceTypeLabel(bv.source_type)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 font-mono">
+                        Prior: {bv.prior_destination_account} → Submitted: {bv.submitted_destination_account}
+                      </div>
+
+                      <p className="text-sm text-slate-700">{bv.summary}</p>
+                      <div className="text-xs text-slate-500">
+                        Source: {bv.source_label} · Checked {formatTimestamp(bv.checked_at)}
+                        {bv.verified_by ? ` · Verified by ${bv.verified_by}` : ""}
+                      </div>
+
+                      {needsBankCallback && (
+                        <div className="rounded-xl bg-amber-50/70 border border-amber-300 p-3.5 space-y-2.5">
+                          <div className="text-xs font-semibold text-amber-950">
+                            Out-of-band supplier bank callback (records v{bv.version + 1} verified evidence)
+                          </div>
+                          <input
+                            type="text"
+                            aria-label="Out-of-band bank verification note"
+                            value={bankVerifyNote}
+                            onChange={(e) => {
+                              setBankVerifyNote(e.target.value);
+                              if (bankVerifyError) setBankVerifyError(null);
+                            }}
+                            placeholder="Document phone/callback verification details..."
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                          />
+                          {bankVerifyError && (
+                            <p className="text-xs text-red-700 font-medium">{bankVerifyError}</p>
+                          )}
+                          <button
+                            type="button"
+                            disabled={mutating}
+                            onClick={async () => {
+                              setBankVerifyError(null);
+                              if (!bankVerifyNote.trim()) {
+                                setBankVerifyError("Please enter a callback verification note.");
+                                return;
+                              }
+                              await onVerifyBankChange(activeActor.actor_id, bankVerifyNote.trim());
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Complete out-of-band bank callback (v{bv.version + 1})</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {bvHistory.length > 1 && (
+                        <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                            Prior bank-verification states (preserved)
+                          </div>
+                          <ul className="space-y-1">
+                            {bvHistory.slice(0, -1).map((prev) => (
+                              <li
+                                key={prev.version}
+                                className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700"
+                              >
+                                <strong>v{prev.version} ({prev.status}):</strong> {prev.summary}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </section>
@@ -1169,6 +1418,9 @@ export function PaymentReviewWorkbench({
                     <span>
                       Policy {ev.policy_version} · Ownership v{ev.evidence_versions.ownership} ·
                       Screening v{ev.evidence_versions.screening}
+                      {ev.evidence_versions.bank_verification !== undefined
+                        ? ` · Bank v${ev.evidence_versions.bank_verification}`
+                        : ""}
                     </span>
                   </div>
                 </li>

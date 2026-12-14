@@ -32,12 +32,14 @@ interface PolicyLabViewProps {
   loading: boolean;
   mutating: boolean;
   caseLoading: boolean;
+  escalatingPaymentId: string | null;
   errorMessage: string | null;
   onDismissError: () => void;
   onChangeCapacity: (nextCapacity: number) => void;
   onChangePolicyBConfig: (nextCfg: PolicyLabRuleConfig, immediate?: boolean) => void;
   onRunComparison: (capacity: number) => void;
   onInspectPayment: (paymentId: string) => void;
+  onSendToWorkbench: (paymentId: string) => void;
   onCloseCase: () => void;
   onRecordDecision: (
     outcome: "approve_sandbox" | "request_revision" | "keep_baseline",
@@ -169,12 +171,14 @@ export function PolicyLabView({
   loading,
   mutating,
   caseLoading,
+  escalatingPaymentId,
   errorMessage,
   onDismissError,
   onChangeCapacity,
   onChangePolicyBConfig,
   onRunComparison,
   onInspectPayment,
+  onSendToWorkbench,
   onCloseCase,
   onRecordDecision,
   onActivatePolicyB,
@@ -827,15 +831,32 @@ export function PolicyLabView({
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={onCloseCase}
-                    aria-label="Close case comparison"
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    <span>Close</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={escalatingPaymentId === selectedCase.payment.payment_id}
+                      onClick={() => onSendToWorkbench(selectedCase.payment.payment_id)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-60 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                    >
+                      <span>
+                        {escalatingPaymentId === selectedCase.payment.payment_id
+                          ? "Escalating..."
+                          : selectedCase.policy_b_result.decision === "HOLD"
+                          ? "Send to Review Workbench"
+                          : "Open in Review Workbench"}
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onCloseCase}
+                      aria-label="Close case comparison"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Close</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Bank Change Evidence Banner */}
@@ -1122,14 +1143,32 @@ export function PolicyLabView({
                         )}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onInspectPayment(row.payment_id)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-900 hover:text-white hover:border-slate-900 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-                        >
-                          <FileSearch className="w-3.5 h-3.5" />
-                          <span>Inspect</span>
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onInspectPayment(row.payment_id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-900 hover:text-white hover:border-slate-900 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                          >
+                            <FileSearch className="w-3.5 h-3.5" />
+                            <span>Inspect</span>
+                          </button>
+                          {row.policy_b_decision === "HOLD" && (
+                            <button
+                              type="button"
+                              disabled={escalatingPaymentId === row.payment_id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSendToWorkbench(row.payment_id);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-60 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                            >
+                              <span>
+                                {escalatingPaymentId === row.payment_id ? "..." : "Review"}
+                              </span>
+                              <ArrowRight className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

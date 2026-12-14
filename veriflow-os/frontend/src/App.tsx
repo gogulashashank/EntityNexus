@@ -160,10 +160,12 @@ export function App() {
   const [policyLoading, setPolicyLoading] = useState<boolean>(false);
   const [policyMutating, setPolicyMutating] = useState<boolean>(false);
   const [policyCaseLoading, setPolicyCaseLoading] = useState<boolean>(false);
+  const [escalatingPaymentId, setEscalatingPaymentId] = useState<string | null>(null);
   const [policyError, setPolicyError] = useState<string | null>(null);
 
-  // Core Payment Review Workbench ($75,000 Case) state
+  // Core Payment Review Workbench ($75,000 Case & Escalated Queue) state
   const [scenarios, setScenarios] = useState<ReviewScenarioSummary[]>([]);
+  const [reviewCases, setReviewCases] = useState<ReviewCase[]>([]);
   const [reviewCase, setReviewCase] = useState<ReviewCase | null>(null);
   const [reviewLoading, setReviewLoading] = useState<boolean>(false);
   const [reviewMutating, setReviewMutating] = useState<boolean>(false);
@@ -207,6 +209,7 @@ export function App() {
 
   const persistCase = useCallback((nextCase: ReviewCase) => {
     setReviewCase(nextCase);
+    setReviewCases((prev) => [nextCase, ...prev.filter((c) => c.case_id !== nextCase.case_id)]);
     if (typeof window !== "undefined") {
       localStorage.setItem(CASE_KEY, nextCase.case_id);
     }
@@ -512,28 +515,33 @@ export function App() {
         }
 
         if (!forceNewFlagship && !initialBoot.forceFresh) {
-          const savedCaseId = localStorage.getItem(CASE_KEY);
-          if (savedCaseId) {
-            const existingRes = await fetch(
-              `${API_BASE}/api/review/cases/${encodeURIComponent(savedCaseId)}`,
-              { headers: { "X-VeriFlow-Session": sid } }
-            );
-            if (existingRes.ok) {
-              const existingBody = await existingRes.json();
-              persistCase(existingBody.case);
-              setReviewLoading(false);
-              return;
-            }
-          }
           const listRes = await fetch(`${API_BASE}/api/review/cases`, {
             headers: { "X-VeriFlow-Session": sid },
           });
           if (listRes.ok) {
             const listBody = await listRes.json();
-            if (Array.isArray(listBody.cases) && listBody.cases.length > 0) {
-              persistCase(listBody.cases[0]);
+            const fetchedCases: ReviewCase[] = Array.isArray(listBody.cases)
+              ? listBody.cases
+              : [];
+            if (fetchedCases.length > 0) {
+              setReviewCases(fetchedCases);
+              const savedCaseId = localStorage.getItem(CASE_KEY);
+              const preferred =
+                (savedCaseId && fetchedCases.find((c) => c.case_id === savedCaseId)) ||
+                fetchedCases[0];
+              persistCase(preferred);
               setReviewLoading(false);
               return;
+            }
+          }
+        } else {
+          const listRes = await fetch(`${API_BASE}/api/review/cases`, {
+            headers: { "X-VeriFlow-Session": sid },
+          });
+          if (listRes.ok) {
+            const listBody = await listRes.json();
+            if (Array.isArray(listBody.cases)) {
+              setReviewCases(listBody.cases);
             }
           }
         }
@@ -726,6 +734,107 @@ export function App() {
     }
   };
 
+  const handleSelectSessionCase = async (caseId: string) => {
+    setReviewLoading(true);
+    setReviewError(null);
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/review/cases/${encodeURIComponent(caseId)}`,
+        { headers: { "X-VeriFlow-Session": sessionId } }
+      );
+      if (!res.ok) {
+        setReviewError(await parseApiError(res));
+        return;
+      }
+      const data = await res.json();
+      persistCase(data.case);
+    } catch {
+      setReviewError("Network error while switching review case.");
+    } finally {
+      setReviewLoading(false);
+    }
+  };
+
+  const handleVerifyBankChange = async (
+    actorId: string,
+    note: string
+  ): Promise<boolean> => {
+    if (!reviewCase) return false;
+    setReviewMutating(true);
+    setReviewError(null);
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/review/cases/${encodeURIComponent(
+          reviewCase.case_id
+        )}/verify-bank-change`,
+        {
+          method: "POST",
+          headers: sessionHeaders(sessionId),
+          body: JSON.stringify({ actor_id: actorId, note }),
+        }
+      );
+      if (!res.ok) {
+        setReviewError(await parseApiError(res));
+        return false;
+      }
+      const data = await res.json();
+      persistCase(data.case);
+      return true;
+    } catch {
+      setReviewError("Network error while recording out-of-band bank callback.");
+      return false;
+    } finally {
+      setReviewMutating(false);
+    }
+  };
+
+  const handleSendPolicyLabCaseToWorkbench = async (paymentId: string) => {
+    setEscalatingPaymentId(paymentId);
+    setPolicyError(null);
+    setReviewError(null);
+    try {
+      if (scenarios.length === 0) {
+        const scRes = await fetch(`${API_BASE}/api/review/scenarios`, {
+          headers: { "X-VeriFlow-Session": sessionId },
+        });
+        if (scRes.ok) {
+          const scBody = await scRes.json();
+          setScenarios(scBody.scenarios ?? []);
+        }
+      }
+
+      const res = await fetch(`${API_BASE}/api/review/cases/from-policy-lab`, {
+        method: "POST",
+        headers: sessionHeaders(sessionId),
+        body: JSON.stringify({
+          payment_id: paymentId,
+          policy_b_config: policyBConfig,
+        }),
+      });
+      if (!res.ok) {
+        setPolicyError(await parseApiError(res));
+        return;
+      }
+      const data = await res.json();
+      persistCase(data.case);
+      navigateView("review");
+
+      const listRes = await fetch(`${API_BASE}/api/review/cases`, {
+        headers: { "X-VeriFlow-Session": sessionId },
+      });
+      if (listRes.ok) {
+        const listBody = await listRes.json();
+        if (Array.isArray(listBody.cases)) {
+          setReviewCases(listBody.cases);
+        }
+      }
+    } catch {
+      setPolicyError("Network error while escalating payment to Review Workbench.");
+    } finally {
+      setEscalatingPaymentId(null);
+    }
+  };
+
   const handleResetDemo = async () => {
     setPolicyMutating(true);
     setReviewMutating(true);
@@ -749,6 +858,7 @@ export function App() {
       setSelectedPolicyCase(null);
       setCapacityInput(100);
       setPolicyBConfig(DEFAULT_POLICY_B_CONFIG);
+      setReviewCases([]);
       setReviewCase(null);
 
       if (activeView === "review") {
@@ -981,12 +1091,14 @@ export function App() {
             loading={policyLoading}
             mutating={policyMutating}
             caseLoading={policyCaseLoading}
+            escalatingPaymentId={escalatingPaymentId}
             errorMessage={policyError}
             onDismissError={() => setPolicyError(null)}
             onChangeCapacity={handleChangeCapacity}
             onChangePolicyBConfig={handleChangePolicyBConfig}
             onRunComparison={(cap) => fetchPolicyReplay(sessionId, cap, policyBConfig)}
             onInspectPayment={(pid) => handleInspectPayment(pid, policyBConfig, sessionId)}
+            onSendToWorkbench={handleSendPolicyLabCaseToWorkbench}
             onCloseCase={() => setSelectedPolicyCase(null)}
             onRecordDecision={handleRecordPolicyDecision}
             onActivatePolicyB={handleActivatePolicyB}
@@ -998,12 +1110,15 @@ export function App() {
         {activeView === "review" && (
           <PaymentReviewWorkbench
             scenarios={scenarios}
+            sessionCases={reviewCases}
             reviewCase={reviewCase}
             loading={reviewLoading}
             mutating={reviewMutating}
             errorMessage={reviewError}
             onDismissError={() => setReviewError(null)}
             onSelectScenario={(sid) => createScenarioCase(sessionId, { scenario_id: sid })}
+            onSelectSessionCase={handleSelectSessionCase}
+            onBackToPolicyLab={() => navigateView("policy_lab")}
             onCreateCustomCase={(params) =>
               createScenarioCase(sessionId, { scenario_id: "custom", ...params })
             }
@@ -1011,6 +1126,7 @@ export function App() {
             onSimulateScreeningV2={handleSimulateScreeningV2}
             onUpdatePaymentTerms={handleUpdatePaymentTerms}
             onRetryVerification={handleRetryVerification}
+            onVerifyBankChange={handleVerifyBankChange}
             onDispatch={handleDispatch}
           />
         )}

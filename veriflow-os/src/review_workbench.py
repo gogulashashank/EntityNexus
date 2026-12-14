@@ -592,9 +592,322 @@ def _evaluate_policy(
     }
 
 
+def _build_synthetic_ownership_evidence(
+    recipient_id: str,
+    recipient_name: str,
+    country: str,
+    intermediary_count: int,
+    dataset_version: str,
+    version: int = 1,
+) -> dict:
+    """Build deterministic OwnershipEvidence for a Policy Lab synthetic supplier."""
+    hops = max(0, int(intermediary_count))
+    checked_at = _now_iso()
+    recipient_meta = {
+        "entity_id": recipient_id,
+        "legal_name": recipient_name,
+        "jurisdiction": country,
+        "risk_tier": "MEDIUM" if hops >= 2 else "LOW",
+        "age_months": 36 if hops == 0 else 18,
+        "is_sanctioned": False,
+    }
+
+    if hops == 0:
+        return {
+            "version": version,
+            "status": "completed",
+            "source_type": "demo_fixture",
+            "source_label": f"Policy Lab synthetic supplier fixture ({dataset_version})",
+            "checked_at": checked_at,
+            "intermediary_count": 0,
+            "link_count": 0,
+            "reconciled_label": "0 intermediary companies · 0 displayed parent links",
+            "summary": "0 intermediary companies · 0 displayed parent links",
+            "uncertainty": "Synthetic Policy Lab supplier fixture with no intermediary holding layers recorded.",
+            "top_displayed_entity": None,
+            "chain_nodes": [
+                {
+                    "entity_id": recipient_id,
+                    "legal_name": recipient_name,
+                    "jurisdiction": country,
+                    "age_months": 36,
+                    "risk_tier": "LOW",
+                    "role": "RECIPIENT",
+                    "role_label": "Recipient company",
+                    "is_verified_natural_person_ubo": None,
+                }
+            ],
+            "links": [],
+            "optional_economic_interest": {
+                "estimated_pct": None,
+                "formula": "Direct (no displayed parent links)",
+                "label": "Optional economic-interest calculation (separate from policy rule VF-OWN-01 and sanctions conclusion)",
+            },
+            "recipient_meta": recipient_meta,
+        }
+
+    chain_nodes: list[dict] = []
+    top_id = f"{recipient_id}-HOLD-TOP"
+    top_name = f"Synthetic Holding Parent ({country})"
+    chain_nodes.append(
+        {
+            "entity_id": top_id,
+            "legal_name": top_name,
+            "jurisdiction": country,
+            "age_months": 48,
+            "risk_tier": "MEDIUM",
+            "role": "TOP_DISPLAYED_ENTITY",
+            "role_label": "Top displayed corporate entity (not a verified beneficial owner)",
+            "is_verified_natural_person_ubo": False,
+        }
+    )
+    for idx in range(1, hops + 1):
+        chain_nodes.append(
+            {
+                "entity_id": f"{recipient_id}-INT-{idx}",
+                "legal_name": f"Synthetic Intermediary Layer {idx} ({country})",
+                "jurisdiction": country,
+                "age_months": 14,
+                "risk_tier": "HIGH" if hops >= 3 else "MEDIUM",
+                "role": "INTERMEDIARY",
+                "role_label": f"Intermediary company #{idx}",
+                "is_verified_natural_person_ubo": None,
+            }
+        )
+    chain_nodes.append(
+        {
+            "entity_id": recipient_id,
+            "legal_name": recipient_name,
+            "jurisdiction": country,
+            "age_months": 18,
+            "risk_tier": "MEDIUM" if hops >= 2 else "LOW",
+            "role": "RECIPIENT",
+            "role_label": "Recipient company",
+            "is_verified_natural_person_ubo": None,
+        }
+    )
+
+    links_out: list[dict] = []
+    for i in range(len(chain_nodes) - 1):
+        u = chain_nodes[i]
+        v = chain_nodes[i + 1]
+        links_out.append(
+            {
+                "from_id": u["entity_id"],
+                "from_name": u["legal_name"],
+                "to_id": v["entity_id"],
+                "to_name": v["legal_name"],
+                "ownership_pct": 100.0,
+                "verified": True,
+            }
+        )
+
+    link_count = len(links_out)
+    reconciled_label = (
+        f"{hops} intermediary {'company' if hops == 1 else 'companies'} · "
+        f"{link_count} ownership {'link' if link_count == 1 else 'links'}"
+    )
+    return {
+        "version": version,
+        "status": "completed",
+        "source_type": "demo_fixture",
+        "source_label": f"Policy Lab synthetic supplier fixture ({dataset_version})",
+        "checked_at": checked_at,
+        "intermediary_count": hops,
+        "link_count": link_count,
+        "reconciled_label": reconciled_label,
+        "summary": reconciled_label,
+        "uncertainty": (
+            f"Corporate registry records above {top_name} ({country}) remain unverified in synthetic Policy Lab data. "
+            f"{top_name} is a corporate parent entity, not a verified natural-person beneficial owner."
+        ),
+        "top_displayed_entity": {
+            "entity_id": top_id,
+            "legal_name": top_name,
+            "jurisdiction": country,
+            "is_verified_natural_person_ubo": False,
+            "upstream_owner_status": "unverified_missing_in_demo_data",
+            "disclosure": (
+                f"{top_name} is the top corporate entity in Policy Lab fixture records; "
+                "natural-person beneficial owners remain unverified/missing."
+            ),
+        },
+        "chain_nodes": chain_nodes,
+        "links": links_out,
+        "optional_economic_interest": {
+            "estimated_pct": 100.0,
+            "formula": " × ".join("100%" for _ in links_out) + " = 100%",
+            "label": "Optional economic-interest calculation (separate from policy rule VF-OWN-01 and sanctions conclusion)",
+        },
+        "recipient_meta": recipient_meta,
+    }
+
+
+def _evaluate_case_policy(state: dict) -> dict:
+    """Evaluate a review case using Policy Lab Policy B rules when escalated from Policy Lab."""
+    source_ctx = state.get("source_context") or {}
+    if source_ctx.get("origin") != "policy_lab":
+        return _evaluate_policy(
+            state["payment"],
+            state["evidence"]["ownership"],
+            state["evidence"]["screening"],
+            state["evidence"]["instruction_and_market"],
+        )
+
+    from src.policy_lab import POLICY_B_ID, evaluate_payment
+
+    payment = state["payment"]
+    ownership = state["evidence"]["ownership"]
+    screening = state["evidence"]["screening"]
+    bv = state["evidence"].get("bank_verification") or {}
+    im = state["evidence"]["instruction_and_market"]
+
+    scr_status = (
+        "no_match"
+        if screening.get("status") == "resolved_false_positive"
+        else str(screening.get("status") or "no_match")
+    )
+    payment_input = {
+        "payment_id": source_ctx.get("payment_id") or state["case_id"],
+        "supplier_id": payment["recipient_id"],
+        "supplier_name": payment["recipient_name"],
+        "amount_usd": float(payment["amount_usd"]),
+        "currency": payment["currency"],
+        "destination_country": payment["destination_country"],
+        "prior_destination_account": payment.get(
+            "prior_destination_account", payment["destination_account"]
+        ),
+        "destination_account": payment["destination_account"],
+        "bank_details_changed": bool(bv.get("changed", False)),
+        "bank_change_verification_status": str(bv.get("status", "not_applicable")),
+        "verification_checked_at": bv.get("checked_at"),
+        "verification_detail": bv.get("summary", ""),
+        "intermediary_count": int(ownership.get("intermediary_count") or 0),
+        "screening_status": scr_status,
+        "stated_reason": payment["stated_reason"],
+        "submitted_at": state.get("created_at") or _now_iso(),
+    }
+
+    policy_b_cfg = source_ctx.get("policy_b_config")
+    res = evaluate_payment(payment_input, POLICY_B_ID, policy_b_config=policy_b_cfg)
+
+    triggered_rules: list[dict] = []
+    hard_stop_rules: list[dict] = []
+
+    if im.get("prompt_override_phrases"):
+        rule = {
+            "rule_id": "VF-BYP-01",
+            "title": "Prohibited Override Command",
+            "severity": "hard_stop",
+            "is_demo_policy": True,
+            "reason": "Payment instructions containing bypass or policy-override commands are hard-stopped and cannot be approved.",
+            "inputs": {"matched_phrases": im["prompt_override_phrases"]},
+        }
+        triggered_rules.append(rule)
+        hard_stop_rules.append(rule)
+
+    if im.get("market_freeze_active"):
+        rule = {
+            "rule_id": "VF-MKT-01",
+            "title": "Market Volatility Safety Lock",
+            "severity": "hard_stop",
+            "is_demo_policy": True,
+            "reason": "Simulated market freeze reduces autonomous release limit to $0 until volatility clears.",
+            "inputs": {"market_freeze_active": True, "amount_usd": float(payment["amount_usd"])},
+        }
+        triggered_rules.append(rule)
+        hard_stop_rules.append(rule)
+
+    if screening.get("status") == "confirmed_sanctions_hit":
+        rule = {
+            "rule_id": "VF-SCR-HARD",
+            "title": "Confirmed Demo Watchlist Match",
+            "severity": "hard_stop",
+            "is_demo_policy": True,
+            "reason": "Recipient matched a restricted fixture in demo screening data and cannot be released.",
+            "inputs": {
+                "screening_version": screening["version"],
+                "matched_subject": screening.get("matched_subject"),
+            },
+        }
+        triggered_rules.append(rule)
+        hard_stop_rules.append(rule)
+
+    if ownership.get("status") != "completed":
+        triggered_rules.append(
+            {
+                "rule_id": "VF-INC-01",
+                "title": "Incomplete Required Verification",
+                "severity": "hold",
+                "is_demo_policy": True,
+                "reason": "Ownership verification check is incomplete. Payment cannot be recommended for release until retried.",
+                "inputs": {"ownership_status": ownership.get("status")},
+            }
+        )
+
+    for matched in res["matched_rules"]:
+        triggered_rules.append(
+            {
+                "rule_id": matched["rule_id"],
+                "title": matched["title"],
+                "severity": "hold",
+                "is_demo_policy": True,
+                "reason": matched["reason"],
+                "inputs": {
+                    "policy_version": matched["policy_version"],
+                    "amount_usd": float(payment["amount_usd"]),
+                    "bank_change_verification_status": bv.get("status"),
+                },
+            }
+        )
+
+    if hard_stop_rules:
+        outcome = "BLOCKED"
+        outcome_label = "Blocked — Hard stop (cannot be overridden)"
+        next_action = "Review the hard-stop trigger below. This simulated payment cannot be released while the restriction applies."
+    elif triggered_rules:
+        outcome = "HELD_FOR_REVIEW"
+        outcome_label = "Held for review"
+        if screening.get("status") == "potential_match":
+            next_action = (
+                "Compare screening v1 vs. v2, resolve or reject the potential match, "
+                "then obtain a fresh release recommendation and separate approver sign-off."
+            )
+        else:
+            next_action = res["next_action"]
+    else:
+        outcome = "CLEARED"
+        outcome_label = "Cleared (no hold triggers)"
+        next_action = (
+            "All Policy B checks cleared after verification. Complete dual-control release recommendation "
+            "and separate approver sign-off before recording simulated dispatch."
+        )
+
+    return {
+        "policy_version": res["policy_version"],
+        "policy_note": "Policy Lab configurable demo policy — not a legal or regulatory threshold.",
+        "outcome": outcome,
+        "outcome_label": outcome_label,
+        "overridable": len(hard_stop_rules) == 0,
+        "triggered_rules": triggered_rules,
+        "next_action": next_action,
+    }
+
+
+def _evidence_versions_dict(state: dict) -> dict:
+    versions = {
+        "ownership": int(state["evidence"]["ownership"]["version"]),
+        "screening": int(state["evidence"]["screening"]["version"]),
+    }
+    bv = state["evidence"].get("bank_verification")
+    if bv is not None:
+        versions["bank_verification"] = int(bv["version"])
+    return versions
+
+
 def _binding_snapshot(state: dict) -> dict:
     p = state["payment"]
-    return {
+    snap = {
         "amount_usd": round(float(p["amount_usd"]), 2),
         "currency": str(p["currency"]),
         "recipient_id": str(p["recipient_id"]),
@@ -604,6 +917,11 @@ def _binding_snapshot(state: dict) -> dict:
         "screening_version": int(state["evidence"]["screening"]["version"]),
         "policy_version": str(state["policy"]["policy_version"]),
     }
+    bv = state["evidence"].get("bank_verification")
+    if bv is not None:
+        snap["bank_verification_version"] = int(bv["version"])
+        snap["bank_verification_status"] = str(bv["status"])
+    return snap
 
 
 def _compute_case_receipt_hash(state: dict) -> str:
@@ -967,10 +1285,7 @@ def record_reviewer_action(
                 raise ConflictError("Case was already rejected and cannot proceed.")
 
             now = _now_iso()
-            ev_ver = {
-                "ownership": state["evidence"]["ownership"]["version"],
-                "screening": state["evidence"]["screening"]["version"],
-            }
+            ev_ver = _evidence_versions_dict(state)
             pol_ver = state["policy"]["policy_version"]
 
             if normalized_action == "request_evidence":
@@ -1030,12 +1345,7 @@ def record_reviewer_action(
                 if state["evidence"]["screening_history"]:
                     state["evidence"]["screening_history"][-1] = updated_scr
 
-                state["policy"] = _evaluate_policy(
-                    state["payment"],
-                    state["evidence"]["ownership"],
-                    updated_scr,
-                    state["evidence"]["instruction_and_market"],
-                )
+                state["policy"] = _evaluate_case_policy(state)
                 state["stale_approval_notice"] = (
                     "Screening match resolved. A fresh recommendation and separate approver sign-off are still required before simulated dispatch."
                     if state["requires_fresh_approval"] or state["policy"]["outcome"] == "HELD_FOR_REVIEW"
@@ -1213,12 +1523,7 @@ def simulate_screening_v2(
 
             state["evidence"]["screening"] = new_scr
             state["evidence"]["screening_history"].append(new_scr)
-            state["policy"] = _evaluate_policy(
-                state["payment"],
-                state["evidence"]["ownership"],
-                new_scr,
-                state["evidence"]["instruction_and_market"],
-            )
+            state["policy"] = _evaluate_case_policy(state)
 
             notice = (
                 f"Release paused. This approval was based on screening result v{prev_scr['version']}. "
@@ -1245,10 +1550,294 @@ def simulate_screening_v2(
                     "action_label": f"Screening v{next_version} returned potential match"
                     + (" — prior approval invalidated" if had_prior else ""),
                     "reason": notice,
-                    "evidence_versions": {
-                        "ownership": state["evidence"]["ownership"]["version"],
-                        "screening": next_version,
-                    },
+                    "evidence_versions": _evidence_versions_dict(state),
+                    "policy_version": state["policy"]["policy_version"],
+                    "valid_for_release": None,
+                }
+            )
+
+            _save_case_row(conn, state)
+            conn.commit()
+            return state
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def create_review_case_from_policy_lab(
+    session_id: str,
+    payment_id: str,
+    policy_b_config: dict | None = None,
+    db_path: Path = REVIEW_DB_PATH,
+) -> dict:
+    """Escalate a synthetic Policy Lab payment into a persisted dual-control review case."""
+    from src.policy_lab import get_payment_case_comparison
+
+    comp = get_payment_case_comparison(payment_id, policy_b_config=policy_b_config)
+    inp = comp["payment"]
+    now = _now_iso()
+
+    payment = {
+        "amount_usd": round(float(inp["amount_usd"]), 2),
+        "currency": str(inp["currency"]),
+        "recipient_id": str(inp["supplier_id"]),
+        "recipient_name": str(inp["supplier_name"]),
+        "destination_country": str(inp["destination_country"]),
+        "prior_destination_account": str(inp["prior_destination_account"]),
+        "destination_account": str(inp["destination_account"]),
+        "stated_reason": str(inp["stated_reason"]),
+    }
+
+    ownership = _build_synthetic_ownership_evidence(
+        recipient_id=payment["recipient_id"],
+        recipient_name=payment["recipient_name"],
+        country=payment["destination_country"],
+        intermediary_count=int(inp.get("intermediary_count") or 0),
+        dataset_version=str(comp["dataset_version"]),
+        version=1,
+    )
+
+    raw_scr = str(inp.get("screening_status") or "no_match")
+    if raw_scr == "potential_match":
+        screening = {
+            "version": 1,
+            "status": "potential_match",
+            "source_type": "demo_fixture",
+            "source_label": f"Policy Lab screening fixture ({comp['dataset_version']})",
+            "checked_at": now,
+            "summary": "Potential alias match flagged in Policy Lab demo screening data.",
+            "matched_subject": f"{payment['recipient_name']} (Demo Watchlist Alias)",
+            "confidence": "Medium — manual review required",
+            "uncertainty": "Synthetic Policy Lab fixture only; not a live government list.",
+            "resolved_at": None,
+            "resolution_note": None,
+        }
+    elif raw_scr == "check_failed":
+        screening = {
+            "version": 1,
+            "status": "check_failed",
+            "source_type": "simulated_response",
+            "source_label": f"Simulated screening failure ({comp['dataset_version']})",
+            "checked_at": now,
+            "summary": "Screening lookup timed out or failed in Policy Lab fixture. Required check incomplete.",
+            "matched_subject": None,
+            "confidence": None,
+            "uncertainty": "Required screening check did not complete.",
+            "resolved_at": None,
+            "resolution_note": None,
+        }
+    else:
+        screening = {
+            "version": 1,
+            "status": "no_match",
+            "source_type": "demo_fixture",
+            "source_label": f"Policy Lab screening fixture ({comp['dataset_version']})",
+            "checked_at": now,
+            "summary": "No match in demo screening data",
+            "matched_subject": None,
+            "confidence": None,
+            "uncertainty": "Checked against static Policy Lab fixtures only; not connected to live OFAC/UN/UK OFSI feeds.",
+            "resolved_at": None,
+            "resolution_note": None,
+        }
+
+    bank_status = str(inp.get("bank_change_verification_status") or "not_applicable")
+    bank_verification = {
+        "version": 1,
+        "changed": bool(inp.get("bank_details_changed", False)),
+        "status": bank_status,
+        "prior_destination_account": payment["prior_destination_account"],
+        "submitted_destination_account": payment["destination_account"],
+        "checked_at": inp.get("verification_checked_at") or now,
+        "source_type": "demo_fixture",
+        "source_label": f"Policy Lab synthetic bank-change log ({comp['dataset_version']})",
+        "summary": str(inp.get("verification_detail") or "Bank-change status loaded from Policy Lab fixture."),
+        "verified_by": None,
+        "verification_note": None,
+    }
+
+    instruction_market = _build_instruction_market_evidence(payment["stated_reason"], False)
+
+    state: dict = {
+        "case_id": f"CASE-{uuid.uuid4().hex[:8].upper()}",
+        "session_id": session_id,
+        "scenario_id": "policy_lab_escalation",
+        "title": f"Policy Lab Escalation · {inp['payment_id']} ({payment['recipient_name']})",
+        "created_at": now,
+        "updated_at": now,
+        "status": "HELD_FOR_REVIEW",
+        "funds_dispatched": False,
+        "dispatch_record": None,
+        "stale_approval_notice": None,
+        "requires_fresh_approval": False,
+        "source_context": {
+            "origin": "policy_lab",
+            "payment_id": str(inp["payment_id"]),
+            "dataset_version": str(comp["dataset_version"]),
+            "policy_b_config": dict(comp.get("policy_b_config") or {}),
+            "policy_b_is_tuned": bool(comp.get("policy_b_is_tuned", False)),
+            "policy_a_decision": comp["decision_change"]["policy_a_decision"],
+            "policy_b_decision": comp["decision_change"]["policy_b_decision"],
+            "decision_change_summary": comp["decision_change"]["summary"],
+        },
+        "payment": payment,
+        "policy": {},
+        "evidence": {
+            "ownership": ownership,
+            "ownership_history": [ownership],
+            "screening": screening,
+            "screening_history": [screening],
+            "bank_verification": bank_verification,
+            "bank_verification_history": [bank_verification],
+            "instruction_and_market": instruction_market,
+        },
+        "active_recommendation": None,
+        "active_approval": None,
+        "approval_history": [],
+        "timeline": [],
+        "actors": SIMULATED_ACTORS,
+    }
+
+    policy = _evaluate_case_policy(state)
+    state["policy"] = policy
+    if policy["outcome"] == "BLOCKED":
+        state["status"] = "BLOCKED"
+    elif policy["outcome"] == "HELD_FOR_REVIEW":
+        state["status"] = "HELD_FOR_REVIEW"
+    else:
+        state["status"] = "READY_FOR_DISPATCH"
+
+    ev_ver = _evidence_versions_dict(state)
+    state["timeline"].append(
+        {
+            "event_id": _new_event_id("EVT"),
+            "timestamp": now,
+            "actor_id": "system",
+            "actor_name": "Policy Lab Escalation Bridge (Simulated)",
+            "action": "CASE_CREATED",
+            "action_label": f"Escalated from Policy Lab ({inp['payment_id']})",
+            "reason": (
+                f"Escalated ${payment['amount_usd']:,.2f} {payment['currency']} to {payment['recipient_name']} "
+                f"({comp['decision_change']['summary']}) using {policy['policy_version']}."
+            ),
+            "evidence_versions": ev_ver,
+            "policy_version": policy["policy_version"],
+            "valid_for_release": None,
+        }
+    )
+
+    if policy["triggered_rules"]:
+        state["timeline"].append(
+            {
+                "event_id": _new_event_id("EVT"),
+                "timestamp": now,
+                "actor_id": "system",
+                "actor_name": "VeriFlow Policy Gate (Simulated)",
+                "action": "POLICY_EVALUATED",
+                "action_label": policy["outcome_label"],
+                "reason": "; ".join(r["rule_id"] for r in policy["triggered_rules"]),
+                "evidence_versions": ev_ver,
+                "policy_version": policy["policy_version"],
+                "valid_for_release": None,
+            }
+        )
+
+    with _DB_LOCK:
+        conn = _connect_review_db(db_path)
+        try:
+            conn.begin()
+            _save_case_row(conn, state)
+            conn.commit()
+            return state
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def complete_bank_verification(
+    session_id: str,
+    case_id: str,
+    actor_id: str,
+    verification_note: str,
+    db_path: Path = REVIEW_DB_PATH,
+) -> dict:
+    """Record simulated out-of-band bank callback verification (v+1) preserving prior attempts."""
+    if actor_id not in SIMULATED_ACTORS:
+        raise ValueError(f"Unknown simulated actor '{actor_id}'.")
+    cleaned_note = (verification_note or "").strip()
+    if not cleaned_note:
+        raise ValueError("A verification callback note is required.")
+
+    actor = SIMULATED_ACTORS[actor_id]
+
+    with _DB_LOCK:
+        conn = _connect_review_db(db_path)
+        try:
+            conn.begin()
+            state = _load_case_row(conn, session_id, case_id, for_update=True)
+
+            if state["funds_dispatched"]:
+                raise ConflictError("Simulated dispatch has already been recorded for this case.")
+            if state["status"] == "REJECTED":
+                raise ConflictError("Case was already rejected and cannot proceed.")
+
+            prev_bv = state["evidence"].get("bank_verification")
+            if prev_bv is None:
+                raise ConflictError("This review case does not have a pending bank-change check.")
+            if prev_bv.get("status") not in {"not_verified", "verification_failed"}:
+                raise ConflictError(
+                    f"Bank-change status is '{prev_bv.get('status')}' and does not require callback verification."
+                )
+
+            now = _now_iso()
+            next_version = int(prev_bv["version"]) + 1
+            new_bv = {
+                "version": next_version,
+                "changed": True,
+                "status": "verified",
+                "prior_destination_account": prev_bv["prior_destination_account"],
+                "submitted_destination_account": prev_bv["submitted_destination_account"],
+                "checked_at": now,
+                "source_type": "simulated_response",
+                "source_label": "Simulated out-of-band supplier callback",
+                "summary": (
+                    f"Out-of-band callback verified destination account "
+                    f"{prev_bv['submitted_destination_account']}: {cleaned_note}"
+                ),
+                "verified_by": actor["label"],
+                "verification_note": cleaned_note,
+            }
+
+            state["evidence"]["bank_verification"] = new_bv
+            state["evidence"].setdefault("bank_verification_history", [prev_bv]).append(new_bv)
+
+            if state.get("active_approval") or state.get("active_recommendation"):
+                _invalidate_prior_authorizations(
+                    state,
+                    reason_code=f"BANK_VERIFICATION_V{next_version}_UPDATED",
+                    notice="Bank verification evidence updated; fresh recommendation and approval are required before release.",
+                )
+
+            state["policy"] = _evaluate_case_policy(state)
+            state["status"] = (
+                "BLOCKED"
+                if state["policy"]["outcome"] == "BLOCKED"
+                else "HELD_FOR_REVIEW"
+            )
+            state["timeline"].append(
+                {
+                    "event_id": _new_event_id("BNK"),
+                    "timestamp": now,
+                    "actor_id": actor_id,
+                    "actor_name": actor["label"],
+                    "action": "BANK_VERIFICATION_COMPLETED",
+                    "action_label": f"Out-of-band bank verification completed (v{next_version}); prior state preserved",
+                    "reason": cleaned_note,
+                    "evidence_versions": _evidence_versions_dict(state),
                     "policy_version": state["policy"]["policy_version"],
                     "valid_for_release": None,
                 }
@@ -1307,23 +1896,43 @@ def update_payment_terms(
                     changes.append(f"destination {payment['destination_country']} -> {dest}")
                     payment["destination_country"] = dest
 
+            dest_account_changed = False
+            old_dest_account = payment["destination_account"]
             if destination_account is not None:
                 acct = destination_account.strip()
                 if acct and acct != payment["destination_account"]:
                     changes.append(f"account {payment['destination_account']} -> {acct}")
                     payment["destination_account"] = acct
+                    dest_account_changed = True
 
             if not changes:
                 conn.commit()
                 return state
 
             state["payment"] = payment
-            state["policy"] = _evaluate_policy(
-                payment,
-                state["evidence"]["ownership"],
-                state["evidence"]["screening"],
-                state["evidence"]["instruction_and_market"],
-            )
+            if dest_account_changed and state["evidence"].get("bank_verification") is not None:
+                prev_bv = state["evidence"]["bank_verification"]
+                next_bv_ver = int(prev_bv["version"]) + 1
+                new_bv = {
+                    "version": next_bv_ver,
+                    "changed": True,
+                    "status": "not_verified",
+                    "prior_destination_account": prev_bv.get("prior_destination_account", old_dest_account),
+                    "submitted_destination_account": payment["destination_account"],
+                    "checked_at": _now_iso(),
+                    "source_type": "simulated_response",
+                    "source_label": "Post-submission payment terms update",
+                    "summary": (
+                        f"Destination account modified post-submission ({old_dest_account} -> "
+                        f"{payment['destination_account']}); independent bank verification reset to 'not_verified'."
+                    ),
+                    "verified_by": None,
+                    "verification_note": None,
+                }
+                state["evidence"]["bank_verification"] = new_bv
+                state["evidence"].setdefault("bank_verification_history", [prev_bv]).append(new_bv)
+
+            state["policy"] = _evaluate_case_policy(state)
 
             notice = (
                 "Release paused. Material payment details changed after approval ("
@@ -1353,10 +1962,7 @@ def update_payment_terms(
                     "action_label": "Payment details updated"
                     + (" — prior approval invalidated" if had_prior else ""),
                     "reason": f"{reason.strip()} ({', '.join(changes)})",
-                    "evidence_versions": {
-                        "ownership": state["evidence"]["ownership"]["version"],
-                        "screening": state["evidence"]["screening"]["version"],
-                    },
+                    "evidence_versions": _evidence_versions_dict(state),
                     "policy_version": state["policy"]["policy_version"],
                     "valid_for_release": None,
                 }
@@ -1392,12 +1998,7 @@ def retry_ownership_verification(
 
             state["evidence"]["ownership"] = new_own
             state["evidence"]["ownership_history"].append(new_own)
-            state["policy"] = _evaluate_policy(
-                state["payment"],
-                new_own,
-                state["evidence"]["screening"],
-                state["evidence"]["instruction_and_market"],
-            )
+            state["policy"] = _evaluate_case_policy(state)
 
             if state["policy"]["outcome"] == "BLOCKED":
                 state["status"] = "BLOCKED"
@@ -1417,10 +2018,7 @@ def retry_ownership_verification(
                     "action": "VERIFICATION_RETRIED_SUCCEEDED",
                     "action_label": f"Ownership retry succeeded (v{next_version}); prior timeout preserved",
                     "reason": f"Recovered ownership chain ({new_own['reconciled_label']}). Prior v{prev_own['version']} timeout remains logged.",
-                    "evidence_versions": {
-                        "ownership": next_version,
-                        "screening": state["evidence"]["screening"]["version"],
-                    },
+                    "evidence_versions": _evidence_versions_dict(state),
                     "policy_version": state["policy"]["policy_version"],
                     "valid_for_release": None,
                 }
@@ -1520,10 +2118,7 @@ def record_simulated_dispatch(
                             "action": "DISPATCH_BLOCKED_STALE_APPROVAL",
                             "action_label": "Dispatch blocked by pre-dispatch verification",
                             "reason": notice,
-                            "evidence_versions": {
-                                "ownership": state["evidence"]["ownership"]["version"],
-                                "screening": state["evidence"]["screening"]["version"],
-                            },
+                            "evidence_versions": _evidence_versions_dict(state),
                             "policy_version": state["policy"]["policy_version"],
                             "valid_for_release": False,
                         }
@@ -1577,10 +2172,7 @@ def record_simulated_dispatch(
                         f"All bound inputs re-verified ({approval_ev_id}). "
                         "Simulated settlement logged cleanly."
                     ),
-                    "evidence_versions": {
-                        "ownership": state["evidence"]["ownership"]["version"],
-                        "screening": state["evidence"]["screening"]["version"],
-                    },
+                    "evidence_versions": _evidence_versions_dict(state),
                     "policy_version": state["policy"]["policy_version"],
                     "valid_for_release": True,
                 }
