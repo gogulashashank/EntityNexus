@@ -37,6 +37,7 @@ from src.policy_lab import (
     OWNERSHIP_HOLD_INTERMEDIARIES,
     POLICY_LAB_DB_PATH,
     activate_sandbox_policy,
+    compute_policy_sensitivity_frontier,
     evaluate_with_active_sandbox_policy,
     get_payment_case_comparison,
     get_policy_lab_state,
@@ -831,6 +832,31 @@ def api_policy_lab_replay(
     try:
         return run_policy_comparison(
             sid,
+            review_capacity=capacity,
+            policy_b_config=policy_b_config,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/policy-lab/sensitivity")
+def api_policy_lab_sensitivity(
+    capacity: int = DEFAULT_REVIEW_CAPACITY,
+    bank_change_min_amount_usd: float = float(DEFAULT_POLICY_B_CONFIG["bank_change_min_amount_usd"]),
+    always_hold_failed_verification: bool = bool(
+        DEFAULT_POLICY_B_CONFIG["always_hold_failed_verification"]
+    ),
+    large_payment_threshold_usd: float = LARGE_PAYMENT_THRESHOLD_USD,
+    ownership_min_intermediaries: int = OWNERSHIP_HOLD_INTERMEDIARIES,
+) -> dict:
+    policy_b_config = {
+        "bank_change_min_amount_usd": bank_change_min_amount_usd,
+        "always_hold_failed_verification": always_hold_failed_verification,
+        "large_payment_threshold_usd": large_payment_threshold_usd,
+        "ownership_min_intermediaries": ownership_min_intermediaries,
+    }
+    try:
+        return compute_policy_sensitivity_frontier(
             review_capacity=capacity,
             policy_b_config=policy_b_config,
         )

@@ -479,3 +479,61 @@ def test_tuned_policy_b_decision_activation_and_sample_enforcement():
         assert ev_reverted["evaluation"]["decision"] == "ALLOW"
     finally:
         client.post("/api/policy-lab/session/reset", headers=hdrs)
+
+
+def test_policy_sensitivity_frontier_monotonicity_and_recommendation() -> None:
+    client = TestClient(app)
+    sens_res = client.get("/api/policy-lab/sensitivity?capacity=100")
+    assert sens_res.status_code == 200
+    sens = sens_res.json()
+
+    replay_res = client.get("/api/policy-lab/replay?capacity=100")
+    assert replay_res.status_code == 200
+    assert replay_res.json()["sensitivity_frontier"] == sens
+
+    points = sens["points"]
+    assert len(points) == 9
+    assert [p["label"] for p in points] == [
+        "$0",
+        "$5k",
+        "$10k",
+        "$15k",
+        "$25k",
+        "$35k",
+        "$50k",
+        "$75k",
+        "$100k",
+    ]
+
+    # Monotonically non-increasing queue across floor increases
+    held_counts = [p["policy_b_held_count"] for p in points]
+    assert held_counts == sorted(held_counts, reverse=True)
+
+    # Exact parity at $0 and $25,000 vs run_policy_comparison
+    p0 = next(p for p in points if p["bank_change_min_amount_usd"] == 0.0)
+    assert p0["policy_b_held_count"] == replay_res.json()["summary"]["policy_b"]["held_count"]
+    assert p0["is_current_floor"] is True
+
+    r25 = client.get("/api/policy-lab/replay?capacity=100&bank_change_min_amount_usd=25000").json()
+    p25 = next(p for p in points if p["bank_change_min_amount_usd"] == 25_000.0)
+    assert p25["policy_b_held_count"] == r25["summary"]["policy_b"]["held_count"]
+
+    rec = sens["recommended_within_capacity"]
+    assert rec is not None
+    assert rec["within_capacity"] is True
+    assert rec["policy_b_held_count"] <= 100
+    feasible = [p for p in points if p["within_capacity"]]
+    assert rec["scripted_high_risk_newly_held"] == max(
+        p["scripted_high_risk_newly_held"] for p in feasible
+    )
+
+    # At capacity=50 (below baseline 74 holds), recommended_within_capacity is None
+    tight = client.get("/api/policy-lab/sensitivity?capacity=50")
+    assert tight.status_code == 200
+    assert tight.json()["recommended_within_capacity"] is None
+
+    # Out-of-range inputs return HTTP 400
+    bad_cap = client.get("/api/policy-lab/sensitivity?capacity=0")
+    assert bad_cap.status_code == 400
+    bad_floor = client.get("/api/policy-lab/sensitivity?bank_change_min_amount_usd=999999")
+    assert bad_floor.status_code == 400

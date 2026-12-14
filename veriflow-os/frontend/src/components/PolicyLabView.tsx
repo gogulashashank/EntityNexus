@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowRight,
   ClipboardCheck,
+  Download,
   FileSearch,
   Filter,
   FlaskConical,
@@ -12,9 +13,21 @@ import {
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  TrendingUp,
   UserCheck,
   X,
 } from "lucide-react";
+import {
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import type {
   PolicyLabCaseComparison,
   PolicyLabReplayResponse,
@@ -135,6 +148,28 @@ function formatTs(iso: string | null | undefined) {
   } catch {
     return iso;
   }
+}
+
+function escapeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? "" : String(value);
+  const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+function triggerDownload(filename: string, content: string, mimeType: string) {
+  if (typeof window === "undefined") return;
+  const blob = new Blob([content], { type: mimeType });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
 }
 
 function verificationBadge(status: string) {
@@ -791,6 +826,206 @@ export function PolicyLabView({
         </div>
       </section>
 
+      {/* Threshold Sensitivity Frontier (Workload vs. Coverage Curve) */}
+      {replay.sensitivity_frontier && (() => {
+        const frontier = replay.sensitivity_frontier;
+        const rec = frontier.recommended_within_capacity;
+        const chartMaxY = Math.max(
+          frontier.review_capacity + 20,
+          ...frontier.points.map((pt) => pt.policy_b_held_count + 10)
+        );
+        return (
+          <section
+            aria-label="Threshold sensitivity frontier"
+            className="soft-card p-6 space-y-5"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-indigo-700" />
+                  <h2 className="text-base font-bold text-slate-900">
+                    Threshold Sensitivity Frontier (Workload vs. Coverage)
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-600 max-w-3xl">
+                  Deterministic sweep of the <span className="font-mono font-semibold">VF-BNK-01</span>{" "}
+                  dollar floor ($0–$100k) holding your other tuned rules constant on the same{" "}
+                  {summary.batch_size.toLocaleString("en-US")}-payment synthetic batch.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {rec ? (
+                  <>
+                    <span className="inline-flex items-center rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-800">
+                      Optimal within {frontier.review_capacity} capacity: {rec.label} floor (
+                      {rec.policy_b_held_count} holds · +{rec.scripted_high_risk_newly_held} HR)
+                    </span>
+                    {!rec.is_current_floor && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangePolicyBConfig(
+                            {
+                              ...policyBConfig,
+                              bank_change_min_amount_usd: rec.bank_change_min_amount_usd,
+                            },
+                            true
+                          )
+                        }
+                        className="px-3.5 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+                      >
+                        Apply {rec.label} floor
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-300 px-3 py-1 text-xs font-semibold text-amber-900">
+                    No bank-change floor fits within {frontier.review_capacity} capacity (baseline
+                    holds {summary.policy_a.held_count})
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="h-[240px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={frontier.points}
+                  margin={{ top: 10, right: 20, left: 0, bottom: 4 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fontSize: 12, fill: "#475569" }}
+                    axisLine={{ stroke: "#CBD5E1" }}
+                  />
+                  <YAxis
+                    domain={[0, chartMaxY]}
+                    tick={{ fontSize: 12, fill: "#475569" }}
+                    axisLine={{ stroke: "#CBD5E1" }}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "#0F172A",
+                      borderColor: "#1E293B",
+                      borderRadius: "0.75rem",
+                      color: "#F8FAFC",
+                      fontSize: "12px",
+                    }}
+                    labelFormatter={(label) => `VF-BNK-01 Floor: ${label}`}
+                  />
+                  <Legend wrapperStyle={{ fontSize: "12px" }} />
+                  <ReferenceLine
+                    y={frontier.review_capacity}
+                    stroke="#DC2626"
+                    strokeDasharray="4 4"
+                    label={{
+                      value: `Capacity (${frontier.review_capacity})`,
+                      position: "insideTopRight",
+                      fill: "#B91C1C",
+                      fontSize: 11,
+                    }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="policy_b_held_count"
+                    name="Total Policy B Queue"
+                    stroke="#4F46E5"
+                    strokeWidth={2.5}
+                    dot={{ r: 3.5 }}
+                    activeDot={{ r: 5.5 }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="scripted_high_risk_newly_held"
+                    name="Scripted High-Risk Newly Held"
+                    stroke="#059669"
+                    strokeWidth={2.2}
+                    dot={{ r: 3 }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="legitimate_newly_held"
+                    name="Legitimate Newly Held"
+                    stroke="#D97706"
+                    strokeWidth={2}
+                    strokeDasharray="5 4"
+                    dot={{ r: 2.5 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Click an operating point to apply its VF-BNK-01 floor live
+              </div>
+              <div
+                className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2"
+                role="group"
+                aria-label="Sensitivity operating points"
+              >
+                {frontier.points.map((pt) => {
+                  const isCurrent = pt.is_current_floor;
+                  return (
+                    <button
+                      key={pt.label}
+                      type="button"
+                      onClick={() =>
+                        onChangePolicyBConfig(
+                          {
+                            ...policyBConfig,
+                            bank_change_min_amount_usd: pt.bank_change_min_amount_usd,
+                          },
+                          true
+                        )
+                      }
+                      className={`rounded-xl border px-2.5 py-2 text-left transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                        isCurrent
+                          ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                          : pt.within_capacity
+                          ? "bg-emerald-50/70 border-emerald-200 text-slate-900 hover:bg-emerald-100/70"
+                          : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-mono text-xs font-bold">{pt.label}</span>
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            isCurrent
+                              ? "bg-white"
+                              : pt.within_capacity
+                              ? "bg-emerald-500"
+                              : "bg-amber-500"
+                          }`}
+                        />
+                      </div>
+                      <div
+                        className={`text-[11px] font-mono-tabular mt-0.5 ${
+                          isCurrent ? "text-indigo-100" : "text-slate-700"
+                        }`}
+                      >
+                        {pt.policy_b_held_count} holds
+                      </div>
+                      <div
+                        className={`text-[10px] font-mono-tabular ${
+                          isCurrent
+                            ? "text-emerald-200"
+                            : "text-emerald-700"
+                        }`}
+                      >
+                        +{pt.scripted_high_risk_newly_held} HR
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
       {/* Case Drill-Down Side-by-Side Comparison (opens when a row or reference case is inspected) */}
       {(selectedCase || caseLoading) && (
         <section
@@ -993,6 +1228,78 @@ export function PolicyLabView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const payload = {
+                  dataset_version: replay.dataset_version,
+                  replay_digest_sha256: replay.replay_digest_sha256,
+                  synthetic_notice: replay.synthetic_notice,
+                  policy_b_config: replay.policy_b_config ?? policyBConfig,
+                  summary: replay.summary,
+                  sensitivity_frontier: replay.sensitivity_frontier ?? null,
+                  decision_history: replay.lab_state.decision_history,
+                };
+                triggerDownload(
+                  `veriflow-policy-brief-${summary.policy_b.policy_version}.json`,
+                  JSON.stringify(payload, null, 2),
+                  "application/json;charset=utf-8"
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export Policy Brief (JSON)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const headers = [
+                  "payment_id",
+                  "supplier_id",
+                  "supplier_name",
+                  "amount_usd",
+                  "currency",
+                  "destination_country",
+                  "bank_details_changed",
+                  "bank_change_verification_status",
+                  "change_type",
+                  "policy_a_decision",
+                  "policy_b_decision",
+                  "policy_b_rules",
+                  "risk_class",
+                ];
+                const rows = filteredPayments.map((r) =>
+                  [
+                    r.payment_id,
+                    r.supplier_id,
+                    r.supplier_name,
+                    r.amount_usd,
+                    r.currency,
+                    r.destination_country,
+                    r.bank_details_changed,
+                    r.bank_change_verification_status,
+                    r.change_type,
+                    r.policy_a_decision,
+                    r.policy_b_decision,
+                    r.policy_b_rules.join(";"),
+                    r.risk_class,
+                  ]
+                    .map(escapeCsvCell)
+                    .join(",")
+                );
+                const csv = [headers.join(","), ...rows].join("\n");
+                triggerDownload(
+                  `veriflow-changed-payments-${summary.policy_b.policy_version}.csv`,
+                  csv,
+                  "text/csv;charset=utf-8"
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export Changed CSV</span>
+            </button>
             {replay.reference_samples.verified_bank_changes[0] && (
               <button
                 type="button"

@@ -31,6 +31,17 @@ SYNTHETIC_NOTICE = "Synthetic data · No money moves"
 LARGE_PAYMENT_THRESHOLD_USD = 100_000.0
 OWNERSHIP_HOLD_THRESHOLD_USD = 50_000.0
 OWNERSHIP_HOLD_INTERMEDIARIES = 3
+SENSITIVITY_FLOOR_GRID_USD: tuple[float, ...] = (
+    0.0,
+    5_000.0,
+    10_000.0,
+    15_000.0,
+    25_000.0,
+    35_000.0,
+    50_000.0,
+    75_000.0,
+    100_000.0,
+)
 
 DEFAULT_POLICY_B_CONFIG: dict[str, object] = {
     "bank_change_min_amount_usd": 0.0,
@@ -910,6 +921,101 @@ def _load_decisions_list(conn: DBConnection, session_id: str) -> list[dict]:
     return out
 
 
+def _format_floor_label(amount: float) -> str:
+    return "$0" if amount <= 0.0 else f"${int(round(amount / 1000.0))}k"
+
+
+def compute_policy_sensitivity_frontier(
+    review_capacity: int = DEFAULT_REVIEW_CAPACITY,
+    policy_b_config: dict | None = None,
+) -> dict:
+    """Sweep VF-BNK-01 dollar floor across 9 operating points using the single Policy Lab evaluator."""
+    cap = int(review_capacity)
+    if cap < 1 or cap > 10_000:
+        raise ValueError("Review capacity must be between 1 and 10,000 reviews per batch.")
+
+    base_cfg = normalize_policy_b_config(policy_b_config)
+    batch = generate_supplier_payment_batch()
+    baseline_rows = [
+        (
+            r["payment_input"],
+            r["eval_label"],
+            evaluate_payment(r["payment_input"], POLICY_A_ID)["decision"],
+        )
+        for r in batch
+    ]
+    a_held = sum(1 for _, _, dec_a in baseline_rows if dec_a == "HOLD")
+
+    points: list[dict] = []
+    for floor in SENSITIVITY_FLOOR_GRID_USD:
+        point_cfg = dict(base_cfg)
+        point_cfg["bank_change_min_amount_usd"] = float(floor)
+
+        b_held = 0
+        allowed_to_held = 0
+        held_to_allowed = 0
+        hr_newly_held = 0
+        hr_still_allowed = 0
+        legit_newly_held = 0
+
+        for inp, lbl, dec_a in baseline_rows:
+            dec_b = evaluate_payment(inp, POLICY_B_ID, policy_b_config=point_cfg)["decision"]
+            if dec_b == "HOLD":
+                b_held += 1
+            if dec_a == "ALLOW" and dec_b == "HOLD":
+                allowed_to_held += 1
+            elif dec_a == "HOLD" and dec_b == "ALLOW":
+                held_to_allowed += 1
+
+            is_hr = lbl["risk_class"] == "scripted_high_risk"
+            if is_hr and dec_a == "ALLOW":
+                if dec_b == "HOLD":
+                    hr_newly_held += 1
+                else:
+                    hr_still_allowed += 1
+            elif not is_hr and dec_a == "ALLOW" and dec_b == "HOLD":
+                legit_newly_held += 1
+
+        points.append(
+            {
+                "bank_change_min_amount_usd": float(floor),
+                "label": _format_floor_label(floor),
+                "policy_a_held_count": a_held,
+                "policy_b_held_count": b_held,
+                "allowed_to_held": allowed_to_held,
+                "held_to_allowed": held_to_allowed,
+                "scripted_high_risk_newly_held": hr_newly_held,
+                "scripted_high_risk_still_allowed": hr_still_allowed,
+                "legitimate_newly_held": legit_newly_held,
+                "capacity_delta": b_held - cap,
+                "within_capacity": b_held <= cap,
+                "is_current_floor": abs(float(floor) - float(base_cfg["bank_change_min_amount_usd"])) < 0.01,
+            }
+        )
+
+    feasible = [p for p in points if p["within_capacity"]]
+    recommended = (
+        max(
+            feasible,
+            key=lambda p: (
+                p["scripted_high_risk_newly_held"],
+                -p["bank_change_min_amount_usd"],
+            ),
+        )
+        if feasible
+        else None
+    )
+
+    return {
+        "dataset_version": DATASET_VERSION,
+        "synthetic_notice": SYNTHETIC_NOTICE,
+        "review_capacity": cap,
+        "base_policy_b_config": base_cfg,
+        "points": points,
+        "recommended_within_capacity": dict(recommended) if recommended is not None else None,
+    }
+
+
 def _compute_capacity_metrics(held_count: int, capacity: int) -> dict:
     cap = max(1, int(capacity))
     delta = held_count - cap
@@ -1180,6 +1286,10 @@ def run_policy_comparison(
         "policy_b_is_tuned": bool(policy_b_desc["is_tuned"]),
         "policies": policies_view,
         "summary": summary,
+        "sensitivity_frontier": compute_policy_sensitivity_frontier(
+            review_capacity=cap,
+            policy_b_config=cfg,
+        ),
         "changed_payments": changed_payments,
         "reference_samples": {
             "verified_bank_changes": reference_verified_rows,

@@ -714,6 +714,30 @@ export interface PolicyLabCapacityMetrics {
   utilization_pct: number;
 }
 
+export interface PolicyLabSensitivityPoint {
+  bank_change_min_amount_usd: number;
+  label: string;
+  policy_a_held_count: number;
+  policy_b_held_count: number;
+  allowed_to_held: number;
+  held_to_allowed: number;
+  scripted_high_risk_newly_held: number;
+  scripted_high_risk_still_allowed: number;
+  legitimate_newly_held: number;
+  capacity_delta: number;
+  within_capacity: boolean;
+  is_current_floor: boolean;
+}
+
+export interface PolicyLabSensitivityFrontier {
+  dataset_version: string;
+  synthetic_notice: string;
+  review_capacity: number;
+  base_policy_b_config: PolicyLabRuleConfig;
+  points: PolicyLabSensitivityPoint[];
+  recommended_within_capacity: PolicyLabSensitivityPoint | null;
+}
+
 export interface PolicyLabRuleConfig {
   bank_change_min_amount_usd: number;
   always_hold_failed_verification: boolean;
@@ -853,6 +877,7 @@ export interface PolicyLabReplayResponse {
       policy_b: PolicyLabCapacityMetrics;
     };
   };
+  sensitivity_frontier?: PolicyLabSensitivityFrontier;
   changed_payments: PolicyLabChangedPayment[];
   reference_samples: {
     verified_bank_changes: PolicyLabReferenceSample[];
